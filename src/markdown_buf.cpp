@@ -17,6 +17,7 @@
 
 // Buffer backend: decorates markdown buffers from md_parse().
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <iterator>
 #include <map>
@@ -28,6 +29,7 @@
 #include "editor.hpp"
 #include "glyphs.hpp"
 #include "grapheme.hpp"
+#include "loop.hpp"
 #include "markdown.hpp"
 #include "normal.hpp"
 #include "syntax.hpp"
@@ -832,8 +834,25 @@ bool md_line_view(int row, std::string_view real, int width, SubstView& out) {
     return edits_on_boundaries(real, out);
 }
 
-void md_set_enabled(bool on) { g_on = on; }
-bool md_enabled() { return g_on; }
+namespace {
+
+// Typing in a big markdown buffer: re-parsing the whole document on every
+// keystroke is the cost, so in insert mode (where the conceal view is off
+// anyway) a parse is skipped if the last one was under kTypeMs ago. Spans
+// ride their anchors meanwhile, and a timer wakes the loop so the final
+// state is parsed once typing pauses. Normal mode always parses at once.
+constexpr size_t kTypeBytes = size_t{64} << 10;
+constexpr uint64_t kTypeMs = 100;
+TimerId g_type_timer = 0;
+
+uint64_t now_ms() {
+    using namespace std::chrono;
+    return static_cast<uint64_t>(
+        duration_cast<milliseconds>(steady_clock::now().time_since_epoch())
+            .count());
+}
+
+}  // namespace
 
 void md_buffer_refresh(Buffer& b) {
     MdState& m = b.md;
@@ -849,6 +868,16 @@ void md_buffer_refresh(Buffer& b) {
     // know we added but that are gone mean "rebuild"
     const bool wiped = m.spans > 0 && b.decos.empty();
     if(want && m.applied && m.rev == rev && m.theme == th && !wiped) return;
+    if(want && m.applied && m.theme == th && !wiped && insertish(E.mode) &&
+       b.pt.size() >= kTypeBytes) {
+        const uint64_t age = now_ms() - m.parsed_ms;
+        if(age < kTypeMs) {
+            if(!g_type_timer)
+                g_type_timer = loop_after(static_cast<int>(kTypeMs - age) + 1,
+                                          [] { g_type_timer = 0; });
+            return;
+        }
+    }
 
     static const NsId ns = deco_ns("markdown");
     b.sync_anchors();  // flush pending deco shifts BEFORE adding new spans
@@ -856,6 +885,7 @@ void md_buffer_refresh(Buffer& b) {
     m.applied = want;
     m.rev = rev;
     m.theme = th;
+    m.parsed_ms = now_ms();
     m.spans = 0;
     m.line_first.clear();
     m.edits.clear();
@@ -883,9 +913,6 @@ void md_buffer_refresh(Buffer& b) {
         ++m.spans;
     }
 }
-
-void md_set_reveal(bool on) { g_reveal = on; }
-bool md_reveal() { return g_reveal; }
 
 void markdown_register_commands() {
     command_add({.name = "MarkdownReveal",

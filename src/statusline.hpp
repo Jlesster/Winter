@@ -60,7 +60,6 @@ struct StatusItem {
 void statusline_add(std::string name, StatusFn fn);  // add or replace
 bool statusline_remove(std::string_view name);
 void statusline_reset();
-bool statusline_has(std::string_view name);
 std::vector<std::string> statusline_names();
 
 StatusLayout& statusline_layout();

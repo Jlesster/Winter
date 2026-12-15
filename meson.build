@@ -1,7 +1,7 @@
 project(
   'winter',
   ['c', 'cpp'],
-  version: '0.1.4',
+  version: '0.2.0',
   default_options: [
     'cpp_std=c++23',
     'warning_level=3',
@@ -11,10 +11,7 @@ project(
 
 sub_opts = ['warning_level=0', 'werror=false']
 ts_dep = dependency('tree-sitter', default_options: sub_opts)
-lua_dep = dependency('lua5.4', method: 'pkg-config', required: false)
-if not lua_dep.found()
-  lua_dep = dependency('lua', version: '>=5.4', method: 'pkg-config')
-endif
+lua_dep = dependency('lua', version: '>=5.4', default_options: sub_opts)
 
 fs = import('fs')
 grammars = get_option('ts_grammars')
@@ -53,6 +50,7 @@ trux = dependency('trux')
 deps = [
   ts_dep,
   trux,
+  dependency('threads'),
 ] + lang_deps + [lua_dep]
 
 sources = files(
@@ -63,10 +61,12 @@ sources = files(
   'src/builtin_actions.cpp',
   'src/builtin_motions.cpp',
   'src/chord.cpp',
+  'src/colorhl.cpp',
   'src/columns.cpp',
   'src/command.cpp',
   'src/comment.cpp',
   'src/complete.cpp',
+  'src/complete_local.cpp',
   'src/diag.cpp',
   'src/doc.cpp',
   'src/doc_ast.cpp',
@@ -104,10 +104,15 @@ sources = files(
   'src/lsp_apply.cpp',
   'src/lsp_client.cpp',
   'src/lsp_config.cpp',
+  'src/lsp_db.cpp',
   'src/lsp_edit.cpp',
+  'src/lsp_install.cpp',
   'src/lsp_nav.cpp',
+  'src/lsp_picker.cpp',
   'src/lsp_reader.cpp',
+  'src/lsp_recipe.cpp',
   'src/lsp_rename.cpp',
+  'src/lsp_root.cpp',
   'src/lsp_sync.cpp',
   'src/lua_json.cpp',
   'src/main.cpp',
@@ -180,7 +185,8 @@ executable(
   install: true,
 )
 
-subdir('tests')
+if not meson.is_cross_build()
+  subdir('tests')
+endif
 
 install_subdir('lua', install_dir: confdir, strip_directory: true)
-

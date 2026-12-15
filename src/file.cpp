@@ -48,7 +48,7 @@
 // file io
 
 std::string buffer_head(const Buffer& b) {
-    return b.pt.text(0, std::min<size_t>(b.pt.size(), 1024));
+    return b.pt.text(0, std::min<size_t>(b.pt.size(), ft::kHeadBytes));
 }
 
 // A language is wanted but has no grammar yet: build it in the background
@@ -135,9 +135,8 @@ bool load_file(Buffer& b, const std::string& path) {
     struct stat st;
     if(stat(path.c_str(), &st) != 0) {
         if(errno != ENOENT) return false;
-        b.orig.clear();
         b.eol = true;
-        b.pt = PieceTable(std::string_view{});
+        b.pt = PieceTable();
         b.wire();
         b.disk_hash = state_hash("");
         b.disk_size = 0;
@@ -148,14 +147,21 @@ bool load_file(Buffer& b, const std::string& path) {
     if(S_ISDIR(st.st_mode)) return false;
     std::ifstream in(path, std::ios::binary);
     if(!in) return false;
-    b.orig.assign(std::istreambuf_iterator<char>(in),
-                  std::istreambuf_iterator<char>());
-    b.eol = b.orig.empty() || b.orig.back() == '\n';
-    b.disk_hash = state_hash(b.orig);
-    b.disk_size = b.orig.size();
-    std::string_view view = b.orig;
-    if(!b.orig.empty() && b.orig.back() == '\n') view.remove_suffix(1);
-    b.pt = PieceTable(view);
+    // One read sized from stat: exact capacity, where growing through
+    // istreambuf_iterator left up to half the string as slack for the
+    // buffer's lifetime. Anything past st_size (a file still growing, or
+    // st_size 0 for /proc and friends) is picked up by the append.
+    std::string text;
+    text.resize(static_cast<size_t>(std::max<off_t>(st.st_size, 0)));
+    in.read(text.data(), static_cast<std::streamsize>(text.size()));
+    text.resize(static_cast<size_t>(in.gcount()));
+    if(in)
+        text.append(std::istreambuf_iterator<char>(in),
+                    std::istreambuf_iterator<char>());
+    b.eol = text.empty() || text.back() == '\n';
+    b.disk_hash = state_hash(text);
+    b.disk_size = text.size();
+    b.pt = PieceTable(std::move(text), true);
     b.wire();
     undofile_load(b);
     b.pt.set_history_limit(static_cast<size_t>(opts.undo_levels));
@@ -196,7 +202,7 @@ int editor_write_file(Buffer& b, const std::string& path,
             n += chunk.size();
         });
     if(!err && b.eol &&
-       (b.pt.size() > 0 || !b.orig.empty())) {
+       (b.pt.size() > 0 || !b.pt.original().empty())) {
         if(write_all(fd, "\n")) {
             h = state_hash("\n", h);
             ++n;

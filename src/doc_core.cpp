@@ -41,6 +41,10 @@
 #include <utility>
 #include <vector>
 #include "json.hpp"
+#include "strutil.hpp"
+
+using strutil::read_file;
+using strutil::sh_quote;
 
 namespace fs = std::filesystem;
 
@@ -52,20 +56,7 @@ bool is_ident(char c) {
            (c >= '0' && c <= '9') || c == '_';
 }
 
-std::string lower_s(std::string_view s) {
-    std::string o(s);
-    for(char& c : o)
-        if(c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    return o;
-}
-
-bool read_file(const std::string& p, std::string& out) {
-    std::ifstream in(p, std::ios::binary);
-    if(!in) return false;
-    out.assign(std::istreambuf_iterator<char>(in),
-               std::istreambuf_iterator<char>());
-    return true;
-}
+using strutil::lower;
 
 bool write_file(const fs::path& p, std::string_view data) {
     std::error_code ec;
@@ -339,9 +330,9 @@ std::vector<const Entry*> find_exact(const Index& ix, std::string_view name) {
     for(auto it = lo; it != ix.entries.end() && it->name == name; ++it)
         r.push_back(&*it);
     if(!r.empty()) return r;
-    const std::string want = lower_s(name);
+    const std::string want = lower(name);
     for(const Entry& e : ix.entries)
-        if(e.name.size() == want.size() && lower_s(e.name) == want)
+        if(e.name.size() == want.size() && lower(e.name) == want)
             r.push_back(&e);
     return r;
 }
@@ -633,7 +624,7 @@ std::vector<std::string_view> split_sep(std::string_view s,
 }
 
 bool entry_less(const Entry* a, const Entry* b) {
-    const std::string la = lower_s(a->name), lb = lower_s(b->name);
+    const std::string la = lower(a->name), lb = lower(b->name);
     if(la != lb) return la < lb;
     if(a->name != b->name) return a->name < b->name;
     return a->target < b->target;
@@ -1147,14 +1138,6 @@ bool write_level0(const std::string& root, std::string& err) {
 // ---- install job ------------------------------------------------------------
 
 namespace {
-std::string sh_quote(std::string_view s) {
-    std::string o = "'";
-    for(const char c : s) {
-        if(c == '\'') o += "'\\''";
-        else o += c;
-    }
-    return o + "'";
-}
 }  // namespace
 
 std::string install_script(const ScriptOpts& o) {

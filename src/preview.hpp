@@ -38,7 +38,6 @@ public:
 
 private:
     std::string path_;
-    std::string text_;
     std::string msg_;
     PieceTable pt_;
     Syntax syn_;

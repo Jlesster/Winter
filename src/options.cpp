@@ -19,6 +19,7 @@
 #include "editor.hpp"
 #include "fold_buf.hpp"
 #include "num.hpp"
+#include "strutil.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -43,65 +44,67 @@ struct Opt {
 };
 
 Opt kTable[] = {
-    {"tabstop", "ts", Kind::Int, &opts.tab_stop, 1, 16},
-    {"shiftwidth", "sw", Kind::Int, &opts.shift_width, 1, 16},
-    {"expandtab", "et", Kind::Bool, &opts.expand_tab, 0, 1},
-    {"cursor", "", Kind::CursorSpec, nullptr, 0, 0},
-    {"cursor_inverse", "", Kind::Bool, &opts.cursor_inverse, 0, 1},
-    {"number", "nu", Kind::Bool, &opts.number, 0, 1},
-    {"relativenumber", "rnu", Kind::Bool, &opts.relative_number, 0, 1},
-    {"numberwidth", "nuw", Kind::Int, &opts.number_width, 1, 10},
-    {"rainbow", "rb", Kind::Bool, &opts.rainbow, 0, 1},
-    {"diagnostics", "diag", Kind::Bool, &opts.diagnostics, 0, 1},
-    {"diag_virtual_text", "", Kind::Bool, &opts.diag_virtual_text, 0, 1},
-    {"diag_undercurl", "", Kind::Bool, &opts.diag_undercurl, 0, 1},
-    {"diag_severity", "", Kind::Int, &opts.diag_severity, 1, 4},
-    {"scrolloff", "so", Kind::Int, &opts.scrolloff, 0, 999},
-    {"foldminlines", "fml", Kind::Int, &fold_config().minlines, 1, 100},
-    {"foldlevelstart", "fls", Kind::Int, &fold_config().levelstart, -1, 99},
-    {"foldcloser", "", Kind::Int, &fold_config().text_closer, 0, 1},
-    {"scrolleof", "", Kind::Bool, &opts.scrolleof, 0, 1},
-    {"history", "hi", Kind::Int, &opts.history, 0, 10000},
-    {"remember_cursor", "", Kind::Bool, &opts.remember_cursor, 0, 1},
-    {"undofile", "udf", Kind::Bool, &opts.undofile, 0, 1},
-    {"undolevels", "ul", Kind::Int, &opts.undo_levels, 0, 100000},
-    {"formatonsave", "fos", Kind::Bool, &opts.format_on_save, 0, 1},
-    {"formattimeout", "fto", Kind::Int, &opts.format_timeout, 50, 60000},
-    {"timeoutlen", "tm", Kind::Int, &opts.timeoutlen, 0, 60000},
-    {"hlsearch", "hls", Kind::Bool, &opts.hlsearch, 0, 1},
-    {"paste_indent", "pi", Kind::Bool, &opts.paste_indent, 0, 1},
-    {"nerdicons", "ni", Kind::Bool, &opts.nerdicons, 0, 1},
-    {"doc_breaks", "dbr", Kind::Bool, &opts.doc_breaks, 0, 1},
-    {"doc_table_width", "dtw", Kind::Int, &opts.doc_table_width, 0, 500},
-    {"border", "bs", Kind::BorderStyle, &opts.border, 0, 0},
-    {"wrap", "", Kind::Bool, &opts.wrap, 0, 0},
-    {"wrap_indicator", "wrapind", Kind::Bool, &opts.wrap_indicator, 0, 1},
-    {"indent_leads", "ileads", Kind::Bool, &opts.indent_leads, 0, 1},
-    {"indent_engine", "ie", Kind::Int, &opts.indent_engine, 0, 2},
-    {"semantic_tokens", "sem", Kind::Bool, &opts.semantic_tokens, 0, 0},
-    {"treewidth", "", Kind::Int, &opts.tree_width, 10, 80},
-    {"ts_autoinstall", "", Kind::Int, &opts.ts_autoinstall, 0, 1},
-    {"tmux_nav", "", Kind::Int, &opts.tmux_nav, 0, 1},
-    {"tmux_wrap", "", Kind::Int, &opts.tmux_wrap, 0, 1},
-    {"resize_step", "", Kind::Int, &opts.resize_step, 1, 50},
-    {"output_mode", "", Kind::Int, &opts.output_mode, 0, 2},
-    {"output_height", "", Kind::Int, &opts.output_height, 3, 50},
-    {"output_auto", "", Kind::Int, &opts.output_auto, 0, 2},
-    {"treeicons", "ti", Kind::Bool, &opts.tree_icons, 0, 1},
-    {"treehidden", "", Kind::Bool, &opts.tree_hidden, 0, 1},
-    {"treefollow", "", Kind::Bool, &opts.tree_follow, 0, 1},
-    {"treegit", "", Kind::Bool, &opts.tree_git, 0, 1},
-    {"treegitnames", "", Kind::Bool, &opts.tree_git_names, 0, 1},
-    {"cursorline", "cul", Kind::Bool, &opts.cursorline, 0, 1},
-    {"matchparen", "mp", Kind::Bool, &opts.matchparen, 0, 1},
-    {"hltrailing", "hlt", Kind::Bool, &opts.hl_trailing, 0, 1},
-    {"colorcolumn", "cc", Kind::Int, &opts.colorcolumn, 0, 500},
-    {"hlreference", "hlr", Kind::Bool, &opts.hl_reference, 0, 1},
-    {"indentnamespace", "inam", Kind::Int, &opts.indent_namespace, 0, 2},
-    {"indentcase", "icase", Kind::Int, &opts.indent_case, 0, 2},
-    {"hotreload", "hr", Kind::Bool, &opts.hot_reload, 0, 1},
-    {"save_html", "", Kind::Bool, &opts.save_html, 0, 1},
-    {"numformats", "nf", Kind::NumFormats, &opts.numformats, 0, 0},
+    {"tabstop",           "ts",      Kind::Int,         &opts.tab_stop,             1,  16    },
+    {"shiftwidth",        "sw",      Kind::Int,         &opts.shift_width,          1,  16    },
+    {"expandtab",         "et",      Kind::Bool,        &opts.expand_tab,           0,  1     },
+    {"cursor",            "",        Kind::CursorSpec,  nullptr,                    0,  0     },
+    {"cursor_inverse",    "",        Kind::Bool,        &opts.cursor_inverse,       0,  1     },
+    {"number",            "nu",      Kind::Bool,        &opts.number,               0,  1     },
+    {"relativenumber",    "rnu",     Kind::Bool,        &opts.relative_number,      0,  1     },
+    {"numberwidth",       "nuw",     Kind::Int,         &opts.number_width,         1,  10    },
+    {"rainbow",           "rb",      Kind::Bool,        &opts.rainbow,              0,  1     },
+    {"diagnostics",       "diag",    Kind::Bool,        &opts.diagnostics,          0,  1     },
+    {"diag_virtual_text", "",        Kind::Bool,        &opts.diag_virtual_text,    0,  1     },
+    {"diag_undercurl",    "",        Kind::Bool,        &opts.diag_undercurl,       0,  1     },
+    {"diag_severity",     "",        Kind::Int,         &opts.diag_severity,        1,  4     },
+    {"scrolloff",         "so",      Kind::Int,         &opts.scrolloff,            0,  999   },
+    {"foldminlines",      "fml",     Kind::Int,         &fold_config().minlines,    1,  100   },
+    {"foldlevelstart",    "fls",     Kind::Int,         &fold_config().levelstart,  -1, 99    },
+    {"foldcloser",        "",        Kind::Int,         &fold_config().text_closer, 0,  1     },
+    {"scrolleof",         "",        Kind::Bool,        &opts.scrolleof,            0,  1     },
+    {"history",           "hi",      Kind::Int,         &opts.history,              0,  10000 },
+    {"remember_cursor",   "",        Kind::Bool,        &opts.remember_cursor,      0,  1     },
+    {"undofile",          "udf",     Kind::Bool,        &opts.undofile,             0,  1     },
+    {"undolevels",        "ul",      Kind::Int,         &opts.undo_levels,          0,  100000},
+    {"formatonsave",      "fos",     Kind::Bool,        &opts.format_on_save,       0,  1     },
+    {"formattimeout",     "fto",     Kind::Int,         &opts.format_timeout,       50, 60000 },
+    {"timeoutlen",        "tm",      Kind::Int,         &opts.timeoutlen,           0,  60000 },
+    {"hlsearch",          "hls",     Kind::Bool,        &opts.hlsearch,             0,  1     },
+    {"paste_indent",      "pi",      Kind::Bool,        &opts.paste_indent,         0,  1     },
+    {"nerdicons",         "ni",      Kind::Bool,        &opts.nerdicons,            0,  1     },
+    {"doc_breaks",        "dbr",     Kind::Bool,        &opts.doc_breaks,           0,  1     },
+    {"doc_table_width",   "dtw",     Kind::Int,         &opts.doc_table_width,      0,  500   },
+    {"border",            "bs",      Kind::BorderStyle, &opts.border,               0,  0     },
+    {"wrap",              "",        Kind::Bool,        &opts.wrap,                 0,  0     },
+    {"wrap_indicator",    "wrapind", Kind::Bool,        &opts.wrap_indicator,       0,  1     },
+    {"indent_leads",      "ileads",  Kind::Bool,        &opts.indent_leads,         0,  1     },
+    {"indent_engine",     "ie",      Kind::Int,         &opts.indent_engine,        0,  2     },
+    {"semantic_tokens",   "sem",     Kind::Bool,        &opts.semantic_tokens,      0,  0     },
+    {"colorhl",           "chl",     Kind::Bool,        &opts.colorhl,              0,  1     },
+    {"treewidth",         "",        Kind::Int,         &opts.tree_width,           10, 80    },
+    {"ts_autoinstall",    "",        Kind::Int,         &opts.ts_autoinstall,       0,  1     },
+    {"lsp_auto_enable",   "",        Kind::Bool,        &opts.lsp_auto_enable,      0,  1     },
+    {"tmux_nav",          "",        Kind::Int,         &opts.tmux_nav,             0,  1     },
+    {"tmux_wrap",         "",        Kind::Int,         &opts.tmux_wrap,            0,  1     },
+    {"resize_step",       "",        Kind::Int,         &opts.resize_step,          1,  50    },
+    {"output_mode",       "",        Kind::Int,         &opts.output_mode,          0,  2     },
+    {"output_height",     "",        Kind::Int,         &opts.output_height,        3,  50    },
+    {"output_auto",       "",        Kind::Int,         &opts.output_auto,          0,  2     },
+    {"treeicons",         "ti",      Kind::Bool,        &opts.tree_icons,           0,  1     },
+    {"treehidden",        "",        Kind::Bool,        &opts.tree_hidden,          0,  1     },
+    {"treefollow",        "",        Kind::Bool,        &opts.tree_follow,          0,  1     },
+    {"treegit",           "",        Kind::Bool,        &opts.tree_git,             0,  1     },
+    {"treegitnames",      "",        Kind::Bool,        &opts.tree_git_names,       0,  1     },
+    {"cursorline",        "cul",     Kind::Bool,        &opts.cursorline,           0,  1     },
+    {"matchparen",        "mp",      Kind::Bool,        &opts.matchparen,           0,  1     },
+    {"hltrailing",        "hlt",     Kind::Bool,        &opts.hl_trailing,          0,  1     },
+    {"colorcolumn",       "cc",      Kind::Int,         &opts.colorcolumn,          0,  500   },
+    {"hlreference",       "hlr",     Kind::Bool,        &opts.hl_reference,         0,  1     },
+    {"indentnamespace",   "inam",    Kind::Int,         &opts.indent_namespace,     0,  2     },
+    {"indentcase",        "icase",   Kind::Int,         &opts.indent_case,          0,  2     },
+    {"hotreload",         "hr",      Kind::Bool,        &opts.hot_reload,           0,  1     },
+    {"save_html",         "",        Kind::Bool,        &opts.save_html,            0,  1     },
+    {"numformats",        "nf",      Kind::NumFormats,  &opts.numformats,           0,  0     },
 };
 
 std::optional<CursorStyle> parse_cursor(std::string_view v) {
@@ -142,13 +145,7 @@ struct CursorSet {
     CursorStyle n, v, i, r;
 };
 
-std::string_view trim(std::string_view s) {
-    while(!s.empty() && std::isspace(static_cast<unsigned char>(s.front())))
-        s.remove_prefix(1);
-    while(!s.empty() && std::isspace(static_cast<unsigned char>(s.back())))
-        s.remove_suffix(1);
-    return s;
-}
+using strutil::trim;
 
 std::optional<CursorSet> parse_cursor_spec(std::string_view spec) {
     CursorSet out{opts.cursor_normal,
@@ -348,8 +345,8 @@ bool opt_et() {
     return opts.expand_tab;
 }
 
-OptResult set_option_local(Buffer& b, std::string_view name,
-                           std::string_view value) {
+OptResult
+set_option_local(Buffer& b, std::string_view name, std::string_view value) {
     const Opt* o = find(name);
     if(!o) return OptResult::Unknown;
     if(o->ptr == &opts.expand_tab) {

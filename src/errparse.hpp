@@ -93,7 +93,6 @@ using ErrParserFactory = std::function<std::unique_ptr<ErrParser>()>;
 
 void errparser_register(std::string name, ErrParserFactory factory);
 std::unique_ptr<ErrParser> errparser_make(std::string_view name);
-std::vector<std::string> errparser_names();
 void errparser_remove(std::string_view name);
 // The chain used when a build has no provider of its own (:makeprg).
 const std::vector<std::string>& errparser_default_chain();

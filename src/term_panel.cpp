@@ -42,6 +42,7 @@
 #include "pty.hpp"
 #include "reg.hpp"
 #include "registry.hpp"
+#include "shell.hpp"  // open_url
 #include "term_keys.hpp"
 #include "terminal.hpp"  // editor_take_paste
 #include "theme.hpp"
@@ -118,6 +119,66 @@ void dispose(PanelId id) {
         g_cur = g_tabs.empty() ? 0 : g_tabs[std::min(i, g_tabs.size() - 1)];
     if(g_cur && dock_current() == id) dock_switch(g_cur);
     dock_remove(id);
+}
+
+// ---- links ----------------------------------------------------------------
+// Characters that end a URL when it sits in terminal output: blanks, quotes,
+// angle brackets, and anything non-ASCII (box-drawing borders, prompt glyphs).
+bool url_stop(char32_t c) {
+    return c <= U' ' || c == 0x7f || c >= 0x80 || c == U'<' || c == U'>' ||
+           c == U'"' || c == U'\'' || c == U'`';
+}
+
+// The http(s) link in `s` that covers index `at`; else the first one after it;
+// else the last one before it. Empty if the line has none. Passing npos for
+// `at` therefore means "the last link on the line".
+std::string url_in(const std::u32string& s, size_t at) {
+    struct Span {
+        size_t a, b;
+    };
+    std::vector<Span> spans;
+    for(size_t i = 0; i < s.size();) {
+        const size_t scheme = s.compare(i, 8, U"https://") == 0   ? 8
+                              : s.compare(i, 7, U"http://") == 0 ? 7
+                                                                  : 0;
+        if(!scheme) {
+            ++i;
+            continue;
+        }
+        size_t j = i + scheme;
+        while(j < s.size() && !url_stop(s[j])) ++j;
+        // Punctuation after a link belongs to the sentence. A closing bracket
+        // stays if the link opened one: "(http://x/)" loses it, wiki/Foo_(bar) keeps it.
+        while(j > i + scheme) {
+            const char32_t e = s[j - 1];
+            const auto count = [&](char32_t ch) {
+                return std::count(s.begin() + static_cast<long>(i),
+                                  s.begin() + static_cast<long>(j), ch);
+            };
+            const bool junk = e == U'.' || e == U',' || e == U';' || e == U':' ||
+                              e == U'!' || e == U'?' ||
+                              (e == U')' && count(U')') > count(U'(')) ||
+                              (e == U']' && count(U']') > count(U'[')) ||
+                              (e == U'}' && count(U'}') > count(U'{'));
+            if(!junk) break;
+            --j;
+        }
+        if(j > i + scheme) spans.push_back({i, j});
+        i = std::max(j, i + scheme);
+    }
+    if(spans.empty()) return {};
+    const Span *cover = nullptr, *after = nullptr;
+    for(const Span& sp : spans) {
+        if(at >= sp.a && at < sp.b) {
+            cover = &sp;
+            break;
+        }
+        if(!after && sp.a >= at) after = &sp;
+    }
+    const Span* pick = cover ? cover : after ? after : &spans.back();
+    std::string out;
+    for(size_t k = pick->a; k < pick->b; ++k) append_utf8(out, s[k]);
+    return out;
 }
 
 class TerminalPanel final : public Panel {
@@ -612,6 +673,49 @@ private:
         vis_ = kind;
     }
 
+    // ---- links
+    // A row that fills the whole width was most likely wrapped, so its text
+    // goes on in the next row. The grid keeps no wrap flag, so this is a
+    // guess: right for a long URL, harmless for a line that happens to end
+    // exactly at the margin.
+    bool wrapped(long v) const {
+        const std::vector<VtCell> l = line(v);
+        return !l.empty() && used(l) >= static_cast<int>(l.size());
+    }
+
+    // The link on the (unwrapped) line holding row `v`, picked by column `c`
+    // as in url_in. Pass npos for the last link on the line.
+    std::string link_on(long v, size_t c) const {
+        long a = v, b = v;
+        while(a > 0 && wrapped(a - 1)) --a;
+        while(b < total() - 1 && wrapped(b)) ++b;
+        std::u32string s;
+        size_t at = std::u32string::npos;
+        for(long r = a; r <= b; ++r) {
+            const std::vector<VtCell> l = line(r);
+            const int n = used(l);
+            for(int x = 0; x < n; ++x) {
+                if(l[static_cast<size_t>(x)].w == 0) continue;  // right half
+                if(r == v && static_cast<size_t>(x) == c) at = s.size();
+                s.push_back(cp_of(l, x));
+            }
+        }
+        return url_in(s, at);
+    }
+
+    // K: open the link under the cursor in the browser. With none on this
+    // line, take the most recent one above it, so <C-]> K right after a dev
+    // server prints its address works without moving first.
+    void open_link() {
+        constexpr long kScan = 500;  // rows to look back through
+        std::string url = link_on(cur_v_, static_cast<size_t>(cur_c_));
+        for(long v = cur_v_ - 1; url.empty() && v >= 0 && v >= cur_v_ - kScan; --v)
+            url = link_on(v, std::u32string::npos);
+        if(url.empty()) editor_set_status_message("no link found");
+        else if(open_url(url)) editor_set_status_message("opening {}", url);
+        else editor_set_status_message("can't open {}", url);
+    }
+
     // While in copy mode the keyboard belongs to it: a stray key must not
     // reach the shell.
     bool copy_key(int c) {
@@ -685,6 +789,7 @@ private:
                 else pend_ = 'y';
                 break;
             case 'Y': yank_lines(cur_v_, std::min(cur_v_ + n - 1, total() - 1)); break;
+            case 'K': open_link(); break;
             case '\x1b':
                 if(vis_ != Vis::None) vis_ = Vis::None;
                 else leave_copy();

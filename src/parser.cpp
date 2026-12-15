@@ -41,6 +41,10 @@
 #include "job.hpp"
 #include "json.hpp"
 #include "script.hpp"
+#include "strutil.hpp"
+
+using strutil::read_file;
+using strutil::sh_quote;
 
 namespace {
 constexpr ParserInfo kParsers[] = {
@@ -61,36 +65,12 @@ std::string so_path(std::string_view n) {
     return data_dir() + "/parsers/" + std::string(n) + ".so";
 }
 
-std::string sh_quote(std::string_view s) {
-    std::string o = "'";
-    for(const char c : s) {
-        if(c == '\'') o += "'\\''";
-        else o += c;
-    }
-    return o + "'";
-}
-
-std::string read_file(const std::string& p) {
-    std::ifstream in(p, std::ios::binary);
-    return {std::istreambuf_iterator<char>(in),
-            std::istreambuf_iterator<char>()};
-}
-
-std::string last_line(std::string_view s) {
-    while(!s.empty() && (s.back() == '\n' || s.back() == '\r'))
-        s.remove_suffix(1);
-    const auto nl = s.rfind('\n');
-    return std::string(nl == std::string_view::npos ? s : s.substr(nl + 1));
-}
+using strutil::last_line;
 
 std::vector<Meta> g_meta;
 bool g_meta_ok = false;
 
-std::string lower(std::string s) {
-    for(char& c : s)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
+using strutil::lower;
 
 // ---- grammar table ----------------------------------------------------------
 // kParsers is the compiled-in seed. grammars.v2.tsv
@@ -100,6 +80,9 @@ std::string lower(std::string s) {
 constexpr std::string_view kLinguistUrl =
     "https://raw.githubusercontent.com/github-linguist/linguist/main/lib/"
     "linguist/languages.yml";
+constexpr std::string_view kHeuristicsUrl =
+    "https://raw.githubusercontent.com/github-linguist/linguist/main/lib/"
+    "linguist/heuristics.yml";
 constexpr std::string_view kRegistryUrl =
     "https://raw.githubusercontent.com/nvim-treesitter/nvim-treesitter/main/"
     "lua/nvim-treesitter/parsers.lua";
@@ -470,15 +453,6 @@ bool parser_installed(std::string_view lang) {
 }
 std::string parser_error() { return g_err; }
 
-std::string_view parser_lang_for_ext(std::string_view ext) {
-    for(const auto& p : table()) {
-        std::istringstream in{std::string(p.exts)};
-        for(std::string e; in >> e;)
-            if(e == ext) return p.name;
-    }
-    return {};
-}
-
 std::string_view parser_lang_for_file(std::string_view base) {
     if(!g_meta_ok) load_meta();
     const std::string b = lower(std::string(base));
@@ -565,7 +539,11 @@ void parser_refresh(std::function<void(bool, std::string)> done) {
                       // filetype data is best effort: never fails the refresh
                       "curl -fsSL --max-time 30 " + sh_quote(kLinguistUrl) + " -o " + d +
                       "/languages.yml.new && mv -f " + d + "/languages.yml.new " + d +
-                      "/languages.yml || rm -f " + d + "/languages.yml.new\n";
+                      "/languages.yml || rm -f " + d + "/languages.yml.new\n"
+                      "curl -fsSL --max-time 30 " + sh_quote(kHeuristicsUrl) +
+                      " -o " + d + "/heuristics.yml.new && mv -f " + d +
+                      "/heuristics.yml.new " + d + "/heuristics.yml || rm -f " +
+                      d + "/heuristics.yml.new\n";
     g_refreshing = true;
     const JobId id = job_start(
         {.cmd = std::move(cmd), .on_exit = [finish](JobResult r) {

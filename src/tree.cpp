@@ -17,13 +17,13 @@
 
 #include "tree.hpp"
 #include <algorithm>
-#include <cstddef>
 #include <cctype>
 #include <charconv>
+#include <cstddef>
 #include <cstdio>
-#include <functional>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -50,6 +50,7 @@
 #include "theme.hpp"
 #include "virt.hpp"
 #include "watch.hpp"
+#include "strutil.hpp"
 
 namespace fs = std::filesystem;
 
@@ -60,7 +61,7 @@ namespace {
 struct Node {
     std::string name;
     fs::path path;
-    bool dir = false, open = false, loaded = false, link;
+    bool dir = false, open = false, loaded = false, link, ignored = false;
     Node* parent = nullptr;
     std::vector<std::unique_ptr<Node>> kids;
 };
@@ -73,7 +74,7 @@ struct Row {
 
 struct Entry {
     std::string name;
-    bool dir, link;
+    bool dir, link, ignored = false;
 };
 
 std::unique_ptr<Node> g_root;
@@ -83,7 +84,7 @@ size_t g_sel = 0, g_top = 0;
 bool g_shown = false, g_hidden = false;
 int g_cols = 0;
 bool g_wide = false;  // `e`: widen the pane to fit the longest visible row
-bool g_vis = false;  // v range: g_anchor .. g_sel
+bool g_vis = false;   // v range: g_anchor .. g_sel
 fs::path g_anchor;
 
 bool focused() { return E.mode == FILES; }
@@ -94,13 +95,47 @@ void focus(bool on) {
     else if(E.mode == FILES) set_mode(NORMAL);
 }
 
-std::string lower(std::string s) {
-    for(char& c : s)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
+using strutil::lower;
+
+std::unordered_set<std::string> g_ign;
+bool g_ign_dirty = true;
+fs::path g_ign_root;
+
+std::string shell_quote(const std::string& s);
+
+void ensure_ignored() {
+    if(!g_root) return;
+    if(!g_ign_dirty && g_ign_root == g_root->path) return;
+    g_ign_dirty = false;
+    g_ign_root = g_root->path;
+    g_ign.clear();
+    const std::string cmd = "git -C " + shell_quote(g_root->path.string()) +
+                            " ls-files -z --others --ignored "
+                            "--exclude-standard --directory 2>/dev/null";
+    FILE* f = popen(cmd.c_str(), "r");
+    if(!f) return;
+    std::string out;
+    char buf[65536];
+    for(size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) out.append(buf, n);
+    if(pclose(f) != 0) return;
+    for(size_t s = 0; s < out.size();) {
+        size_t e = out.find('\0', s);
+        if(e == std::string::npos) e = out.size();
+        std::string p = out.substr(s, e - s);
+        s = e + 1;
+        while(p.ends_with('/')) p.pop_back();
+        if(!p.empty()) g_ign.insert(std::move(p));
+    }
 }
 
 std::vector<Entry> list_dir(const fs::path& p) {
+    ensure_ignored();
+    std::string prefix;
+    if(g_root && !g_ign.empty()) {
+        prefix = p.lexically_relative(g_root->path).generic_string();
+        if(prefix == ".") prefix.clear();
+        else prefix += '/';
+    }
     std::vector<Entry> out;
     std::error_code ec;
     fs::directory_iterator it(
@@ -108,9 +143,11 @@ std::vector<Entry> list_dir(const fs::path& p) {
     for(; !ec && it != fs::directory_iterator(); it.increment(ec)) {
         std::string name = it->path().filename().string();
         if(!g_hidden && name.starts_with('.')) continue;
+        const bool ign = !g_ign.empty() && g_ign.contains(prefix + name);
+        if(ign && !g_hidden) continue;
         std::error_code e2;
         const bool link = it->is_symlink(e2);
-        out.push_back({std::move(name), it->is_directory(e2), link});
+        out.push_back({std::move(name), it->is_directory(e2), link, ign});
     }
     std::ranges::sort(out, [](const Entry& a, const Entry& b) {
         if(a.dir != b.dir) return a.dir;
@@ -135,6 +172,7 @@ void reload(Node& n) {
             k->dir = e.dir;
             k->link = e.link;
         }
+        k->ignored = e.ignored;
         k->parent = &n;
         n.kids.push_back(std::move(k));
     }
@@ -194,7 +232,8 @@ std::pair<size_t, size_t> vis_range() {
     return {std::min(a, g_sel), std::max(a, g_sel)};
 }
 
-void set_root(const fs::path& p) {
+void set_root(fs::path p) {
+    g_ign_dirty = true;
     g_root = std::make_unique<Node>();
     g_root->path = p;
     g_root->name = p.filename().string();
@@ -205,6 +244,7 @@ void set_root(const fs::path& p) {
 }
 
 void refresh() {
+    g_ign_dirty = true;
     const fs::path keep = cur_path();
     reload(*g_root);
     rebuild(keep);
@@ -304,8 +344,8 @@ std::vector<fs::path> vis_paths() {
     for(size_t i = lo; i <= hi && i < g_rows.size(); ++i) {
         const fs::path& p = g_rows[i].n->path;
         if(p == g_root->path) continue;
-        if(std::ranges::any_of(
-               out, [&](const fs::path& q) { return within(p, q); }))
+        if(std::ranges::any_of(out,
+                               [&](const fs::path& q) { return within(p, q); }))
             continue;
         out.push_back(p);
     }
@@ -326,11 +366,13 @@ std::vector<size_t> buffers_under(const fs::path& p) {
 }
 
 void settle(const fs::path& focus) {
+    g_ign_dirty = true;
     reload(*g_root);
     reveal(focus.string());
 }
 
-void ask(std::string prompt, std::string initial,
+void ask(std::string prompt,
+         std::string initial,
          std::function<void(std::string)> done) {
     InputSpec in;
     in.prompt = std::move(prompt);
@@ -340,8 +382,8 @@ void ask(std::string prompt, std::string initial,
     input_open(std::move(in));
 }
 
-std::optional<fs::path> resolve(const fs::path& dir, std::string text,
-                                bool& want_dir) {
+std::optional<fs::path>
+resolve(const fs::path& dir, std::string text, bool& want_dir) {
     want_dir = !text.empty() && text.back() == '/';
     while(!text.empty() && text.back() == '/') text.pop_back();
     if(text.empty()) return std::nullopt;
@@ -381,7 +423,8 @@ bool range_items(const std::string& body, std::vector<std::string>& out) {
     long long x = 0, y = 0;
     if(num(a, x) && num(b, y)) {
         const auto padded = [](const std::string& t) {
-            return t.size() > 1 && (t[0] == '0' || (t[0] == '-' && t[1] == '0'));
+            return t.size() > 1 &&
+                   (t[0] == '0' || (t[0] == '-' && t[1] == '0'));
         };
         const size_t width =
             padded(a) || padded(b) ? std::max(a.size(), b.size()) : 0;
@@ -489,7 +532,8 @@ void op_add(const fs::path& sel) {
             last = p;
         }
         settle(last);
-        if(todo.size() > 1) say("Created " + std::to_string(todo.size()) + " items");
+        if(todo.size() > 1)
+            say("Created " + std::to_string(todo.size()) + " items");
     });
 }
 
@@ -559,8 +603,12 @@ void op_cut(const fs::path& sel) { stash_paths({sel}, true); }
 
 // Drops srcs[i..] into `dir`. A name clash asks for another name for that one
 // item (`name` overrides its own), then carries on with the rest.
-void paste_from(const fs::path& dir, std::vector<fs::path> srcs, size_t i,
-                std::string name, bool cut, fs::path last) {
+void paste_from(const fs::path& dir,
+                std::vector<fs::path> srcs,
+                size_t i,
+                std::string name,
+                bool cut,
+                fs::path last) {
     for(; i < srcs.size(); ++i, name.clear()) {
         const fs::path& src = srcs[i];
         if(name.empty()) name = src.filename().string();
@@ -606,7 +654,8 @@ void paste_from(const fs::path& dir, std::vector<fs::path> srcs, size_t i,
             say("paste failed: " + ec.message());
             break;
         }
-        if(cut) std::erase(g_clip.src, src);  // moved: no longer on the clipboard
+        if(cut)
+            std::erase(g_clip.src, src);  // moved: no longer on the clipboard
         last = dst;
     }
     if(!last.empty()) settle(last);
@@ -643,14 +692,7 @@ struct GitAllow {
 };
 GitAllow g_git;
 
-std::string shell_quote(const std::string& s) {
-    std::string out = "'";
-    for(const char c : s) {
-        if(c == '\'') out += "'\\''";
-        else out += c;
-    }
-    return out + "'";
-}
+std::string shell_quote(const std::string& s) { return strutil::sh_quote(s); }
 
 // Every file that is tracked, or untracked but not ignored, relative to the
 // tree root; each file's parent directories are added too so the walk can
@@ -735,6 +777,8 @@ Style name_style(const Node& n) {
                 ? theme_ui("ui.tree.hidden", Style{.attrs = ATTR_DIM})
                 : theme_ui("ui.tree.file", Style{});
     }
+    if(n.ignored && (n.dir && n.name.starts_with('.')))
+        style_patch(s, theme_ui("ui.tree.hidden", Style{.attrs = ATTR_DIM}));
     if(n.link)
         if(const auto o = theme_override("ui.tree.symlink")) style_patch(s, *o);
     return s;
@@ -888,23 +932,23 @@ struct Action {
 };
 
 const Action kActions[] = {
-    {'a', "a", "Add file(s)  (end with / for a dir, {a,b} expands)", op_add},
-    {'r', "r", "Rename / move", op_rename},
-    {'d', "d", "Delete (asks first)", op_delete},
-    {'c', "c", "Copy", op_copy},
-    {'x', "x", "Cut", op_cut},
-    {'p', "p", "Paste into dir under cursor", op_paste},
-    {'/', "/", "Search from root (recursive)", op_search},
-    {'n', "n", "Next match", op_next},
-    {'N', "N", "Previous match", op_prev},
-    {'?', "?", "This palette", palette_open},
-    {0, "v", "Visual range: j k to extend, then d x c", nullptr},
-    {0, "j k", "Move down / up", nullptr},
-    {0, "h l", "Collapse / expand", nullptr},
-    {0, "o Enter", "Open file / toggle dir", nullptr},
-    {0, ". Bksp", "Root into dir / up a level", nullptr},
-    {0, "H R", "Toggle hidden / refresh", nullptr},
-    {0, "e", "Widen pane to longest name / revert", nullptr},
+    {'a', "a",       "Add file(s)  (end with / for a dir, {a,b} expands)", op_add      },
+    {'r', "r",       "Rename / move",                                      op_rename   },
+    {'d', "d",       "Delete (asks first)",                                op_delete   },
+    {'c', "c",       "Copy",                                               op_copy     },
+    {'x', "x",       "Cut",                                                op_cut      },
+    {'p', "p",       "Paste into dir under cursor",                        op_paste    },
+    {'/', "/",       "Search from root (recursive)",                       op_search   },
+    {'n', "n",       "Next match",                                         op_next     },
+    {'N', "N",       "Previous match",                                     op_prev     },
+    {'?', "?",       "This palette",                                       palette_open},
+    {0,   "v",       "Visual range: j k to extend, then d x c",            nullptr     },
+    {0,   "j k",     "Move down / up",                                     nullptr     },
+    {0,   "h l",     "Collapse / expand",                                  nullptr     },
+    {0,   "o Enter", "Open file / toggle dir",                             nullptr     },
+    {0,   ". Bksp",  "Root into dir / up a level",                         nullptr     },
+    {0,   "H R",     "Toggle hidden / refresh",                            nullptr     },
+    {0,   "e",       "Widen pane to longest name / revert",                nullptr     },
 };
 constexpr size_t kNActions = std::size(kActions);
 
@@ -1264,7 +1308,9 @@ void load_git_status() {
     const std::string r = shell_quote(g_root->path.string());
     g_gstat_job = job_start({
         .cmd = "git -C " + r +
-               " rev-parse --show-prefix 2>/dev/null && git --no-optional-locks -C " + r +
+               " rev-parse --show-prefix 2>/dev/null && git "
+               "--no-optional-locks -C " +
+               r +
                " status --porcelain=v1 -z --untracked-files=normal 2>/dev/null",
         .on_exit =
             [gen](JobResult res) {

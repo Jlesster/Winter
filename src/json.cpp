@@ -16,6 +16,7 @@
  */
 
 #include "json.hpp"
+#include "strutil.hpp"
 #include <charconv>
 #include <cmath>
 #include <format>
@@ -26,23 +27,7 @@ const Json::Array kNoItems;
 const Json::Object kNoMembers;
 constexpr int kMaxDepth = 256;
 
-void put_utf8(std::string& o, uint32_t c) {
-    if(c < 0x80) {
-        o += static_cast<char>(c);
-    } else if(c < 0x800) {
-        o += static_cast<char>(0xC0 | (c >> 6));
-        o += static_cast<char>(0x80 | (c & 0x3F));
-    } else if(c < 0x10000) {
-        o += static_cast<char>(0xE0 | (c >> 12));
-        o += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
-        o += static_cast<char>(0x80 | (c & 0x3F));
-    } else {
-        o += static_cast<char>(0xF0 | (c >> 18));
-        o += static_cast<char>(0x80 | ((c >> 12) & 0x3F));
-        o += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
-        o += static_cast<char>(0x80 | (c & 0x3F));
-    }
-}
+using strutil::put_utf8;
 
 // Length of the valid UTF-8 sequence at s[i], or 0 if invalid.
 size_t utf8_len(std::string_view s, size_t i) {

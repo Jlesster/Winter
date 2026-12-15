@@ -37,6 +37,7 @@
 #include "src/render.hpp"
 #include "src/statusline.hpp"
 #include "src/virt.hpp"
+#include "strutil.hpp"
 #include "theme.hpp"
 
 namespace {
@@ -59,11 +60,7 @@ bool g_wrapped = false;
 Menu g_menu;
 std::vector<BufWord> g_words;
 
-std::string folded(std::string s) {
-    for(char& c : s)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
+using strutil::lower;
 
 bool is_word(char c) {
     const auto u = static_cast<unsigned char>(c);
@@ -82,13 +79,13 @@ void word_span(const std::string& buf, size_t pos, bool regex, size_t& from,
 std::optional<Found> find_from(const std::string& query, Pos from, int dir) {
     if(query.empty()) return std::nullopt;
     const bool cs = smartcase_sensitive(query);
-    const std::string q = cs ? query : folded(query);
+    const std::string q = cs ? query : lower(query);
     const int n = E.num_rows();
     for(int k = 0; k <= n; ++k) {
         const int raw = dir > 0 ? from.line + k : from.line - k;
         const int ln = ((raw % n) + n) % n;
         std::string text = E.buf().pt.line_text(static_cast<size_t>(ln));
-        if(!cs) text = folded(std::move(text));
+        if(!cs) text = lower(std::move(text));
         size_t at = std::string::npos;
         if(dir > 0) {
             const size_t start = k == 0 ? static_cast<size_t>(from.col) + 1 : 0;
@@ -312,8 +309,8 @@ void search_clear_highlight() { g_hl.clear(); }
 void search_spans(int line, std::string_view text, std::vector<LineSpan>& out) {
     if(!opts.hlsearch || g_hl.empty()) return;
     const bool cs = smartcase_sensitive(g_hl);
-    const std::string needle = cs ? g_hl : folded(g_hl);
-    const std::string hay = cs ? std::string() : folded(std::string(text));
+    const std::string needle = cs ? g_hl : lower(g_hl);
+    const std::string hay = cs ? std::string() : lower(std::string(text));
     const std::string_view h = cs ? text : std::string_view(hay);
     size_t n = 0;
     for(size_t at = h.find(needle); at != std::string_view::npos && n < 512;

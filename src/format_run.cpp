@@ -21,16 +21,10 @@
 
 #include "job.hpp"
 #include "loop.hpp"
+#include "strutil.hpp"
 
 namespace {
-std::string sq(const std::string& s) {
-    std::string o = "'";
-    for(const char c : s) {
-        if(c == '\'') o += "'\\''";
-        else o += c;
-    }
-    return o + "'";
-}
+std::string sq(const std::string& s) { return strutil::sh_quote(s); }
 struct St {
     bool done = false;
     FmtOut r;

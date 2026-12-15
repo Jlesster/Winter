@@ -16,14 +16,14 @@
  */
 
 #include "indent.hpp"
-#include <cctype>
-#include <span>
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <cstdlib>
 #include <format>
 #include <fstream>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <unordered_map>
 #include "columns.hpp"
@@ -136,9 +136,7 @@ struct Opener {
 class Scan {
 public:
     Scan(Syntax& s, const PieceTable& pt, const Rules& r)
-        : _syn(s),
-          _pt(pt),
-          _r(r) {}
+        : _syn(s), _pt(pt), _r(r) {}
     const std::string& text(size_t l) {
         auto [it, fresh] = _raw.try_emplace(l);
         if(fresh) it->second = _pt.line_text(l);
@@ -360,8 +358,8 @@ private:
     std::unordered_map<size_t, std::string> _raw, _code;
 };
 
-std::optional<int> structural(Syntax& syn, const PieceTable& pt, size_t line,
-                              const Rules& r) {
+std::optional<int>
+structural(Syntax& syn, const PieceTable& pt, size_t line, const Rules& r) {
     Scan sc(syn, pt, r);
     const int sw = opt_sw();
     const std::string_view cur = sc.head(line);
@@ -447,8 +445,8 @@ std::string for_open_above(std::string_view line) {
     return std::string(leading_ws(line));
 }
 
-void reindent_lines(Model& m, Syntax& syn, PieceTable& pt, bool eol, size_t l0,
-                    size_t l1) {
+void reindent_lines(
+    Model& m, Syntax& syn, PieceTable& pt, bool eol, size_t l0, size_t l1) {
     PieceTable::Group g(pt);
     for(size_t l = l0; l <= l1; ++l) {
         const std::string line = pt.line_text(l);
@@ -463,8 +461,84 @@ void reindent_lines(Model& m, Syntax& syn, PieceTable& pt, bool eol, size_t l0,
     }
 }
 
-std::optional<std::string> from_tree(Model& m, Syntax& syn, PieceTable& pt,
-                                     bool eol, size_t line) {
+PasteAnchor paste_anchor(PieceTable& pt, size_t at) {
+    const size_t l = pt.line_of(at);
+    const std::string t = pt.line_text(l);
+    const size_t col = at - pt.line_start(l);
+    const std::string_view head = std::string_view(t).substr(0, col);
+    const bool blank = t.find_first_not_of(" \t") == std::string::npos;
+    const int lead = cx_to_rx(t, static_cast<int>(leading_ws(t).size()));
+
+    if(head.find_first_not_of(" \t") != std::string_view::npos)
+        return {false, lead, 0};
+    if(!head.empty()) {
+        const int w = cx_to_rx(t, static_cast<int>(col));
+        return {true, w, w};
+    }
+    if(!blank) return {true, lead, 0};
+    for(size_t k = l; k-- > 0;) {
+        const std::string p = pt.line_text(k);
+        const size_t last = p.find_last_not_of(" \t");
+        if(last == std::string::npos) continue;
+        std::string w(leading_ws(p));
+        if(is_opener(p[last]) || p[last] == ':') w += unit();
+        return {true, cx_to_rx(w, static_cast<int>(w.size())), 0};
+    }
+    return {true, 0, 0};
+}
+
+void shift_block(Syntax& syn,
+                 PieceTable& pt,
+                 bool eol,
+                 size_t l0,
+                 size_t l1,
+                 PasteAnchor a) {
+    const size_t from = a.first_complete ? l0 : l0 + 1;
+    if(from > l1) return;
+    const auto blank = [](const std::string& s) {
+        return s.find_first_not_of(" \t") == std::string::npos;
+    };
+    const auto width = [&](size_t l, const std::string& s) {
+        return cx_to_rx(s, static_cast<int>(leading_ws(s).size())) -
+               (l == l0 ? a.prefix : 0);
+    };
+    syn.update(pt, eol);
+    std::vector<char> skip(l1 - from + 1, 0);
+    int base = -1;
+    for(size_t l = from; l <= l1; ++l) {
+        const std::string s = pt.line_text(l);
+        const size_t ls = pt.line_start(l);
+        const Syntax::LitSpan lit = syn.literal_at(ls);
+        if(lit.kind == Syntax::Lit::String && lit.start < ls) {
+            skip[l - from] = 1;
+            continue;
+        }
+        if(blank(s)) continue;
+        const int w = width(l, s);
+        if(a.first_complete) {
+            if(base < 0) base = w;
+        } else {
+            base = base < 0 ? w : std::min(base, w);
+        }
+    }
+    if(base < 0) return;
+    PieceTable::Group g(pt);
+    for(size_t l = from; l <= l1; ++l) {
+        if(skip[l - from]) continue;
+        const std::string s = pt.line_text(l);
+        if(blank(s)) continue;
+        const std::string ws =
+            ws_for_cols(std::max(0, width(l, s) - base + a.target));
+        const std::string_view cur = leading_ws(s);
+        if(cur == ws) continue;
+        const size_t at = pt.line_start(l);
+        if(!cur.empty()) pt.remove(at, cur.size());
+        if(!ws.empty()) pt.insert(at, ws);
+    }
+}
+
+std::optional<std::string>
+from_tree(Model& m, Syntax& syn, PieceTable& pt, bool eol, size_t line) {
     syn.update(pt, eol);
     const size_t ls = pt.line_start(line);
     const Syntax::LitSpan lit = syn.literal_at(ls);

@@ -15,8 +15,8 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "render.hpp"
 #include "menu.hpp"
+#include "render.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -29,20 +29,6 @@
 #include "utf8.hpp"
 
 namespace {
-
-std::string fit(std::string_view s, int w) {
-    std::string out;
-    int used = 0;
-    for(size_t i = 0; i < s.size();) {
-        const Decoded d = utf8_decode(s, i);
-        const int cw = cell_width(d.cp, 0);
-        if(used + cw > w) break;
-        out.append(s.substr(i, d.len));
-        used += cw;
-        i += d.len;
-    }
-    return out;
-}
 
 }  // namespace
 
@@ -118,19 +104,19 @@ void Menu::layout() {
     const int kind_w = kinds_ ? 2 : 0;
     // fit_detail: the detail gets whatever room the widest label leaves
     const int dcap = spec_.fit_detail
-        ? std::max(0, cap - (kind_w + icon_w_ + lw + 4))
-        : cap / 3;
+                         ? std::max(0, cap - (kind_w + icon_w_ + lw + 4))
+                         : cap / 3;
     dw_ = spec_.fixed ? (dw ? cap / 3 : 0) : std::min(dw, dcap);
     const int detail_w = dw_ ? 2 + dw_ : 0;
     inner_ = spec_.fixed ? cap
-        : std::clamp(1 + kind_w + icon_w_ + lw + detail_w + 1,
-                     std::min(spec_.min_w, cap),
-                     cap);
+                         : std::clamp(1 + kind_w + icon_w_ + lw + detail_w + 1,
+                                      std::min(spec_.min_w, cap),
+                                      cap);
     lw_ = std::max(1, inner_ - 2 - kind_w - icon_w_ - detail_w);
     rows_ = spec_.fixed ? spec_.max_rows
-        : std::min<int>(spec_.max_rows,
-                        static_cast<int>(items_.size()));
-        if(reuse) return;  // same overlay, the next paint shows the new items
+                        : std::min<int>(spec_.max_rows,
+                                        static_cast<int>(items_.size()));
+    if(reuse) return;  // same overlay, the next paint shows the new items
 
     OverlaySpec o;
     o.at = spec_.at;
@@ -161,6 +147,8 @@ void Menu::paint(OverlayId id) {
     const size_t rows = static_cast<size_t>(rows_);
     if(sel_ < top_) top_ = sel_;
     else if(sel_ >= top_ + rows) top_ = sel_ - rows + 1;
+    if(top_ == sel_)
+        while(top_ > 0 && items_[top_ - 1].header) --top_;
 
     // Same Catppuccin Mocha palette as the buffer defaults (cursorline etc.)
     const Style base = theme_ui("ui.menu", Style{});
@@ -168,12 +156,13 @@ void Menu::paint(OverlayId id) {
         theme_ui("ui.menu.select", Style{.bg = 0x313244, .attrs = ATTR_BOLD});
     const Style marker_st = theme_ui("ui.menu.marker", Style{.fg = 0xb4befe});
     const Style kind_st = theme_ui("ui.menu.kind", Style{.attrs = ATTR_BOLD});
-    const Style detail_st =
-        theme_ui("ui.menu.detail", Style{.fg = 0x6c7086});
+    const Style detail_st = theme_ui("ui.menu.detail", Style{.fg = 0x6c7086});
     const Style dir_st = theme_ui("ui.menu.dir", Style{.fg = 0x9399b2});
     const Style off_st = theme_ui("ui.menu.disabled", Style{.attrs = ATTR_DIM});
     const Style match_st =
         theme_ui("ui.menu.match", Style{.fg = 0xfab387, .attrs = ATTR_BOLD});
+    const Style header_st =
+        theme_ui("ui.menu.header", Style{.fg = 0xb4befe, .attrs = ATTR_BOLD});
 
     const int x0 = off_ + 1;
     const int icon_x = x0 + (kinds_ ? 2 : 0);
@@ -182,11 +171,25 @@ void Menu::paint(OverlayId id) {
         const size_t idx = top_ + r;
         const int y = off_ + static_cast<int>(r);
         if(idx >= items_.size()) {  // only a fixed menu has empty rows
-            overlay_put(
-                id, off_, y, std::string(static_cast<size_t>(inner_), ' '), base);
+            overlay_put(id,
+                        off_,
+                        y,
+                        std::string(static_cast<size_t>(inner_), ' '),
+                        base);
             continue;
         }
         const MenuItem& it = items_[idx];
+        if(it.header) {
+            overlay_put(id,
+                        off_,
+                        y,
+                        std::string(static_cast<size_t>(inner_), ' '),
+                        base);
+            Style h = base;
+            style_patch(h, header_st);
+            overlay_put(id, x0, y, clip_cells(it.label, inner_ - 2), h);
+            continue;
+        }
         Style row = base;
         if(idx == sel_) row = selected;
         else if(it.disabled) style_patch(row, off_st);
@@ -208,30 +211,33 @@ void Menu::paint(OverlayId id) {
             if(it.icon_fg != 0xFFFFFFFF) ic.fg = it.icon_fg;
             overlay_put(id, icon_x, y, it.icon, ic);
         }
-        const std::string label = fit(it.label, lw_);
+        const std::string label = clip_cells(it.label, lw_);
         overlay_put(id, label_x, y, label, row);
         if(it.dim_to > 0) {  // "src/foo/" part of a path, dimmed
             Style dd = row;
             style_patch(dd, dir_st);
-            overlay_put(id, label_x, y,
-                        label.substr(0, std::min(it.dim_to, label.size())), dd);
+            overlay_put(id,
+                        label_x,
+                        y,
+                        label.substr(0, std::min(it.dim_to, label.size())),
+                        dd);
         }
         Style m = row;
         style_patch(m, match_st);
         for(const size_t o : it.hl) {
             if(o >= label.size()) continue;
             const size_t len = utf8_decode(label, o).len;
-            overlay_put(
-                id,
-                label_x + text_width(std::string_view(label).substr(0, o)),
-                y,
-                label.substr(o, len),
-                m);
+            overlay_put(id,
+                        label_x +
+                            text_width(std::string_view(label).substr(0, o)),
+                        y,
+                        label.substr(o, len),
+                        m);
         }
         if(dw_ && !it.detail.empty()) {
             Style d = row;
             style_patch(d, detail_st);
-            overlay_put(id, label_x + lw_ + 2, y, fit(it.detail, dw_), d);
+            overlay_put(id, label_x + lw_ + 2, y, clip_cells(it.detail, dw_), d);
         }
     }
 }

@@ -19,10 +19,10 @@
 #include <cstddef>
 #include <memory>
 #include <string_view>
+#include "columns.hpp"
 #include "core.hpp"
 #include "keys.hpp"
 #include "overlay.hpp"
-#include "columns.hpp"
 #include "theme.hpp"
 #include "utf8.hpp"
 
@@ -116,8 +116,8 @@ struct Input {
         }
     }
 
-    static std::string_view window(std::string_view s, int scroll, int avail,
-                                   int& lead) {
+    static std::string_view
+    window(std::string_view s, int scroll, int avail, int& lead) {
         size_t i = 0;
         int col = 0;
         while(i < s.size() && col < scroll) {
@@ -140,7 +140,9 @@ struct Input {
 
     void paint() {
         const int pw = text_width(spec.prompt);
-        const int avail = std::max(1, spec.w - 2 - pw);
+        int ow = spec.w, oh = 0;
+        overlay_size(id, ow, oh);
+        const int avail = std::max(1, ow - 2 - pw);
         const int ccol = text_width(std::string_view(text).substr(0, cur));
         if(ccol < scroll) scroll = ccol;
         if(ccol >= scroll + avail) scroll = ccol - avail + 1;

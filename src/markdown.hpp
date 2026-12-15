@@ -171,6 +171,7 @@ struct MdTable {
 
 struct MdState {  // per buffer, owned by Buffer
     uint64_t rev = ~0ULL, theme = ~0ULL;
+    uint64_t parsed_ms = 0;  // steady-clock ms of the last full parse
     size_t spans = 0;
     bool applied = false;
     bool is_md = false;
@@ -199,8 +200,4 @@ void md_build_view(std::string_view src, const MdDoc& d, MdState& m,
 // mode, a non-markdown buffer, rendering off. `width` is the text
 // area width, for rules. The result maps offsets like a substitute preview.
 bool md_line_view(int row, std::string_view real, int width, SubstView& out);
-void md_set_enabled(bool on);
-bool md_enabled();
-void md_set_reveal(bool on);  // raw source on the cursor / selected lines
-bool md_reveal();
 void markdown_register_commands();

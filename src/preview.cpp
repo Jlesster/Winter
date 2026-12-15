@@ -42,9 +42,8 @@ constexpr size_t kMaxLineBytes = 2000;   // longer lines are cut when drawn
 
 void FilePreview::clear() {
     path_.clear();
-    text_.clear();
     msg_.clear();
-    pt_ = PieceTable(std::string_view{});
+    pt_ = PieceTable();
     syn_.attach({});  // no language: drops the old tree and queries
     fl_ = fc_ = 0;
 }
@@ -71,12 +70,13 @@ void FilePreview::load(const std::string& path) {
         msg_ = "cannot open file";
         return;
     }
+    std::string text;
     char buf[65536];
-    while(text_.size() < kMaxRead) {
+    while(text.size() < kMaxRead) {
         const ssize_t n =
-            read(fd, buf, std::min(sizeof buf, kMaxRead - text_.size()));
+            read(fd, buf, std::min(sizeof buf, kMaxRead - text.size()));
             if(n > 0) {
-                text_.append(buf, static_cast<size_t>(n));
+                text.append(buf, static_cast<size_t>(n));
                 continue;
             }
             if(n < 0 && errno == EINTR) continue;
@@ -84,18 +84,17 @@ void FilePreview::load(const std::string& path) {
     }
     close(fd);
 
-    if(std::memchr(text_.data(), '\0', std::min<size_t>(text_.size(), 8192))) {
-        text_.clear();
+    if(std::memchr(text.data(), '\0', std::min<size_t>(text.size(), 8192))) {
         msg_ = "binary file";
         return;
     }
-    const bool truncated = static_cast<size_t>(st.st_size) > text_.size();
-    eol_ = text_.empty() || text_.back() == '\n';
-    std::string_view view = text_;
-    if(!text_.empty() && text_.back() == '\n') view.remove_suffix(1);
-    pt_ = PieceTable(view);
-    if(!truncated && text_.size() <= kMaxSyntax && syn_.attach(path, std::string_view(text_).substr(
-                                            0, std::min<size_t>(text_.size(), 1024))))
+    const bool truncated = static_cast<size_t>(st.st_size) > text.size();
+    eol_ = text.empty() || text.back() == '\n';
+    pt_ = PieceTable(std::move(text), true);
+    const std::string_view all = pt_.original();
+    syn_.set_sync(true);  // paint() only runs on picker moves: no poll()
+    if(!truncated && all.size() <= kMaxSyntax && syn_.attach(path, all.substr(
+                                            0, std::min<size_t>(all.size(), 1024))))
         syn_.parse(pt_, eol_);
 }
 

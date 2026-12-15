@@ -624,12 +624,6 @@ void errparser_set_default_chain(std::vector<std::string> names) {
     default_chain() = std::move(names);
 }
 
-std::vector<std::string> errparser_names() {
-    std::vector<std::string> out;
-    for(const auto& kv : table()) out.push_back(kv.first);
-    return out;
-}
-
 void errparser_register_builtin() {
     errparser_register("gcc", [] { return std::make_unique<GccLike>("gcc"); });
     errparser_register("javac", [] { return std::make_unique<GccLike>("javac"); });

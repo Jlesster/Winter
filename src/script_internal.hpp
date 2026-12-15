@@ -63,6 +63,8 @@ inline bool lua_opt_bool(lua_State* L, int t, const char* key, bool dflt) {
 }
 
 void script_push_range(lua_State* L, const Range& r);
+// 1-based line and byte column to an offset, clamped into the line
+size_t script_offset_of(lua_Integer line, lua_Integer col);
 void script_open_buf();
 void script_open_ext();
 void script_open_fs();

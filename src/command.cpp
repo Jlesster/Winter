@@ -15,11 +15,12 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "doc.hpp"
 #include "command.hpp"
+#include "doc.hpp"
 #include "external.hpp"
 #include "output.hpp"
 #include "render.hpp"
+#include "src/lsp_install.hpp"
 #include "window_ed.hpp"
 
 #include <algorithm>
@@ -30,6 +31,8 @@
 #include <memory>
 #include <optional>
 #include <regex>
+#include <set>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -49,6 +52,7 @@
 #include "job.hpp"
 #include "lsp_actions.hpp"
 #include "lsp_config.hpp"
+#include "lsp_db.hpp"
 #include "lsp_nav.hpp"
 #include "lsp_rename.hpp"
 #include "lsp_sync.hpp"
@@ -266,7 +270,8 @@ std::vector<std::string> split_delim(std::string_view s, char d) {
 
 // Splits on blanks. '...' is literal, "..." honours \" and \\, and a bare
 // backslash escapes the next char. Returns false on an unterminated quote.
-bool split_argv(std::string_view s, std::vector<std::string>& out,
+bool split_argv(std::string_view s,
+                std::vector<std::string>& out,
                 std::string& err) {
     out.clear();
     std::string cur;
@@ -483,17 +488,11 @@ std::string first_line(const std::string& s) {
     return s.substr(0, s.find('\n'));
 }
 
-void show_output(std::string out) {
-    while(!out.empty() && (out.back() == '\n' || out.back() == '\r'))
-        out.pop_back();
-    if(out.empty()) editor_set_status_message("(No Output)");
-    else if(out.find('\n') == std::string::npos)
-        editor_set_status_message("{}", out);
-    else buffer_show_text("[shell]", out);
-}
-
-void apply_filter(const Buffer* target, int first, int last,
-                  const std::string& cmd, const std::string& orig,
+void apply_filter(const Buffer* target,
+                  int first,
+                  int last,
+                  const std::string& cmd,
+                  const std::string& orig,
                   JobResult r) {
     if(r.code != 0) {
         editor_set_status_message(
@@ -716,6 +715,7 @@ void cmd_lsp(const CmdLine& c) {
     const std::string_view args = c.args;
     const size_t sp = args.find(' ');
     const std::string_view sub = args.substr(0, sp);
+    if(sub.empty()) return picker_lsp();
     std::string_view name =
         sp == std::string_view::npos ? std::string_view{} : args.substr(sp + 1);
     skip_blanks(name);
@@ -723,12 +723,67 @@ void cmd_lsp(const CmdLine& c) {
         buffer_show_text("[lsp]", lsp_sync_server_report());
         return;
     }
+    if(sub == "install" || sub == "update") {
+        const auto progress = [](std::string_view line) {
+            editor_set_status_message("lsp: {}", line);
+        };
+        const auto done = [](bool ok, std::string msg) {
+            editor_set_status_message("lsp: {}{}", ok ? "" : "failed: ", msg);
+            // buffers whose server was missing can have it now
+            if(ok)
+                for(auto& b : E.buffers) lsp_sync_attach(*b);
+        };
+        if(sub == "update") {
+            lsp_update(name, progress, done);
+        } else if(name.empty()) {
+            editor_set_status_message("usage: :lsp install <server|package>");
+        } else {
+            lsp_install(name, progress, done);
+        }
+        return;
+    }
+    if(sub == "uninstall") {
+        if(name.empty())
+            editor_set_status_message("usage: :lsp uninstall <server|package>");
+        else editor_set_status_message("lsp: {}", lsp_uninstall(name));
+        return;
+    }
+    if(sub == "list") {
+        buffer_show_text("[lsp]", lsp_list_text());
+        return;
+    }
+    if(sub == "sync") {
+        editor_set_status_message("lsp: updating the server database...");
+        lsp_db_refresh([](bool ok, std::string msg) {
+            editor_set_status_message(
+                "lsp database: {}{}", ok ? "" : "failed: ", msg);
+        });
+        return;
+    }
+    if(sub == "info") {
+        std::string n(name);
+        if(n.empty()) n = lsp_sync_server_of(E.buf());
+        if(n.empty()) {  // no server here: what the database knows for the
+            // buffer
+            const std::string lang(E.buf().syntax.lang());
+            std::string list;
+            for(const std::string& s : lsp_db_servers_for(lang))
+                list += (list.empty() ? "" : ", ") + s;
+            editor_set_status_message("lsp servers for {}: {}",
+                                      lang.empty() ? "this buffer" : lang,
+                                      list.empty() ? "none known" : list);
+            return;
+        }
+        buffer_show_text("[lsp]", lsp_db_describe(n));
+        return;
+    }
     if(sub != "start" && sub != "stop" && sub != "restart") {
         std::string known;
         for(const std::string& n : lsp_enabled_names())
             known += (known.empty() ? "" : ", ") + n;
         editor_set_status_message(
-            "usage: :lsp start|stop|restart [server] (registered: {})",
+            "usage: :lsp start|stop|restart|status|info|refresh [server] "
+            "(registered: {})",
             known.empty() ? "none" : known);
         return;
     }
@@ -861,13 +916,57 @@ static std::vector<CmdCand> complete_buffers(std::string_view) {
     return out;
 }
 
+static std::string g_comp_before;
+
 static std::vector<CmdCand> complete_lsp(std::string_view) {
-    std::vector<CmdCand> out = {{"start", "subcommand"},
-                                {"stop", "subcommand"},
-                                {"restart", "subcommand"},
-                                {"status", "subcommand"}};
-    for(const std::string& n : lsp_enabled_names())
-        out.push_back({n, "server"});
+    std::vector<std::string> words;
+    {
+        std::istringstream in(g_comp_before);
+        for(std::string w; in >> w;) words.push_back(w);
+    }
+    std::vector<CmdCand> out;
+
+    if(words.empty()) {  // ":lsp " -> subcommands only
+        for(const char* sub : {"start",
+                               "stop",
+                               "restart",
+                               "status",
+                               "info",
+                               "list",
+                               "install",
+                               "uninstall",
+                               "update",
+                               "sync"})
+            out.push_back({sub, "subcommand"});
+        return out;
+    }
+    if(words.size() > 1) return out;  // every subcommand takes one name
+
+    const std::string& sub = words[0];
+    if(sub == "install") {
+        std::set<std::string> covered;
+        for(const std::string& n : lsp_db_names()) {
+            const std::string pkg = lsp_db_package_of(n);
+            if(pkg.empty() || lsp_installed(pkg)) continue;
+            covered.insert(pkg);
+            out.push_back({n, pkg == n ? "installable" : "package " + pkg});
+        }
+        for(const std::string& p : lsp_db_package_names())
+            if(!covered.contains(p) && !lsp_installed(p))
+                out.push_back({p, "package"});
+    } else if(sub == "uninstall" || sub == "update") {
+        for(const std::string& n : lsp_installed_names())
+            out.push_back({n, "installed"});
+        for(const std::string& n : lsp_db_names())
+            if(const std::string pkg = lsp_db_package_of(n);
+               pkg != n && !pkg.empty() && lsp_installed(pkg))
+                out.push_back({n, "package " + pkg});
+    } else if(sub == "info") {
+        for(const std::string& n : lsp_db_names()) out.push_back({n, "server"});
+    } else if(sub == "start" || sub == "stop" || sub == "restart") {
+        for(const std::string& n : lsp_enabled_names())
+            out.push_back({n, "server"});
+    }
     return out;
 }
 
@@ -922,11 +1021,13 @@ void register_builtin_commands() {
                  .desc = "Save the buffer",
                  .nargs = Nargs::None,
                  .run = [](const CmdLine&) { editor_save(); }});
-    command_add({.name = "wall",
-                 .aliases = {"wa", "writeall"},
-                 .desc = "Save all modified buffers",
-                 .nargs = Nargs::None,
-                 .run = [](const CmdLine&) { editor_save_all(); }});
+    command_add({
+        .name = "wall",
+        .aliases = {"wa", "writeall"},
+        .desc = "Save all modified buffers",
+        .nargs = Nargs::None,
+        .run = [](const CmdLine&) { editor_save_all(); }
+    });
     command_add({.name = "wq",
                  .aliases = {"x"},
                  .desc = "Save and quit",
@@ -934,6 +1035,34 @@ void register_builtin_commands() {
                  .nargs = Nargs::None,
                  .run = [](const CmdLine& c) {
                      editor_save();
+                     if(win::count() > 1) {
+                         win_close_current(c.bang);
+                         return;
+                     }
+                     if(c.bang || !quit_blocked()) editor_quit();
+                 }});
+    command_add({
+        .name = "wqall",
+        .aliases = {"wqa", "xall", "xa"},
+        .desc = "Save and quit all modified bufs",
+        .bang = true,
+        .nargs = Nargs::None,
+        .run = [](const CmdLine& c) {
+            editor_save_all();
+            if(win::count() > 1) {
+                win_close_current(c.bang);
+                return;
+            }
+            if(c.bang || !quit_blocked()) editor_quit();
+                    }
+    });
+    command_add({.name = "wqa",
+                 .aliases = {"x"},
+                 .desc = "Save and quit all modified bufs",
+                 .bang = true,
+                 .nargs = Nargs::None,
+                 .run = [](const CmdLine& c) {
+                     editor_save_all();
                      if(win::count() > 1) {
                          win_close_current(c.bang);
                          return;
@@ -1039,14 +1168,16 @@ void register_builtin_commands() {
                  .nargs = Nargs::One,
                  .raw = true,
                  .run = cmd_move});
-    command_add({.name = "copy",
-                 .aliases = {"t", "co"},
-                 .desc = "Copy lines",
-                 .usage = ":[range]t <address>",
-                 .range = true,
-                 .nargs = Nargs::One,
-                 .raw = true,
-                 .run = cmd_copy});
+    command_add({
+        .name = "copy",
+        .aliases = {"t", "co"},
+        .desc = "Copy lines",
+        .usage = ":[range]t <address>",
+        .range = true,
+        .nargs = Nargs::One,
+        .raw = true,
+        .run = cmd_copy
+    });
     command_add({.name = "substitute",
                  .aliases = {"s"},
                  .desc = "Substitute with regex",
@@ -1095,8 +1226,10 @@ void register_builtin_commands() {
                  .complete = complete_ts_installed,
                  .run = cmd_tsupdate});
     command_add({.name = "lsp",
-                 .desc = "Start, stop or restart LSP server",
-                 .usage = ":lsp start|stop|restart [server]",
+                 .desc = "Manage LSP servers: run, install, update",
+                 .usage = ":lsp "
+                          "start|stop|restart|status|info|list|install|"
+                          "uninstall|update|sync [server]",
                  .nargs = Nargs::Any,
                  .raw = true,
                  .complete = complete_lsp,
@@ -1185,7 +1318,8 @@ struct PopCtx {
     bool name = false;   // completing the command name (else an argument)
     bool words = false;  // inside :s/pattern -> complete from buf words
     size_t from = 0, to = 0;
-    std::string lead;  // the word before the cursor
+    std::string lead;    // the word before the cursor
+    std::string before;  // the arguments typed before the word
     const CmdSpec* spec = nullptr;
 };
 
@@ -1230,6 +1364,9 @@ bool pop_context(const std::string& buf, size_t pos, PopCtx& ctx) {
               std::isalpha(static_cast<unsigned char>(buf[ctx.to])))
             ++ctx.to;
         ctx.lead = c.name;
+        ctx.before = c.args_off < ctx.from
+                         ? head.substr(c.args_off, ctx.from - c.args_off)
+                         : std::string();
         return true;
     }
 
@@ -1244,6 +1381,9 @@ bool pop_context(const std::string& buf, size_t pos, PopCtx& ctx) {
     ctx.to = pos;
     while(ctx.to < buf.size() && buf[ctx.to] != ' ') ++ctx.to;
     ctx.lead = head.substr(ctx.from);
+    ctx.before = c.args_off < ctx.from  // NEW, after from
+                     ? head.substr(c.args_off, ctx.from - c.args_off)
+                     : std::string();
     ctx.spec = m.spec;
     return true;
 }
@@ -1289,26 +1429,31 @@ void pop_update(const std::string& buf, size_t pos) {
                         ok = true;
                         best = m.score;
                         hl.clear();  // the match was on the alias, not the
-                                     // label
+                        // label
                     }
                 if(!ok) continue;
             }
-            hits.push_back({best,
-                            sp->name,
-                            MenuItem{.label = sp->name,
-                                     .detail = sp->desc,
-                                     .hl = std::move(hl)}});
+            hits.push_back({
+                best,
+                sp->name,
+                MenuItem{.label = sp->name,
+                         .detail = sp->desc,
+                         .hl = std::move(hl)}
+            });
         }
     } else {
+        g_comp_before = ctx.before;
         for(CmdCand& cand : ctx.spec->complete(ctx.lead)) {
             if(!ctx.lead.empty() && !fuzzy::match(cand.text, ctx.lead, m))
                 continue;
             if(ctx.lead.empty()) m = {};
-            hits.push_back({m.score,
-                            cand.text,
-                            MenuItem{.label = cand.text,
-                                     .detail = std::move(cand.detail),
-                                     .hl = m.pos}});
+            hits.push_back({
+                m.score,
+                cand.text,
+                MenuItem{.label = cand.text,
+                         .detail = std::move(cand.detail),
+                         .hl = m.pos}
+            });
         }
     }
     if(hits.empty()) return g_pop.menu.close();

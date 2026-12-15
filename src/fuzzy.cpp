@@ -36,13 +36,6 @@ bool screaming(std::string_view s) {
                s, [](unsigned char c) { return std::islower(c) != 0; });
 }
 
-bool word_start(std::string_view f, size_t i) {
-    if(i == 0) return true;
-    const unsigned char p = static_cast<unsigned char>(f[i - 1]);
-    const unsigned char c = static_cast<unsigned char>(f[i]);
-    return !std::isalnum(p) || (std::islower(p) && std::isupper(c));
-}
-
 bool ieq(char a, char b) {
     return std::tolower(static_cast<unsigned char>(a)) ==
            std::tolower(static_cast<unsigned char>(b));
@@ -65,6 +58,13 @@ int bonus_at(std::string_view t, size_t i) {
 }
 
 }  // namespace
+
+bool word_start(std::string_view f, size_t i) {
+    if(i == 0) return true;
+    const unsigned char p = static_cast<unsigned char>(f[i - 1]);
+    const unsigned char c = static_cast<unsigned char>(f[i]);
+    return !std::isalnum(p) || (std::islower(p) && std::isupper(c));
+}
 
 // Moved unchanged from complete.cpp.
 int rank(std::string_view f, std::string_view q) {
@@ -91,10 +91,13 @@ bool match(std::string_view t, std::string_view q, Match& out) {
     const size_t n = q.size(), m = t.size();
     if(n > m) return false;
 
+    const bool cs = has_upper(q);
+    const auto eq = [cs](char a, char b) { return cs ? a == b : ieq(a, b); };
+
     // cheap reject, and the greedy fallback for oversized inputs
     std::vector<size_t> greedy;
     for(size_t j = 0, i = 0; j < m && i < n; ++j)
-        if(ieq(t[j], q[i])) {
+        if(eq(t[j], q[i])) {
             greedy.push_back(j);
             ++i;
         }
@@ -112,7 +115,7 @@ bool match(std::string_view t, std::string_view q, Match& out) {
         const int gap = i + 1 == n ? kGapTrail : kGapInner;
         for(size_t j = 0; j < m; ++j) {
             int d = kNeg;
-            if(ieq(q[i], t[j])) {
+            if(eq(q[i], t[j])) {
                 const int b = bonus_at(t, j);
                 if(i == 0) {
                     d = static_cast<int>(j) * kGapLead + b;
@@ -144,6 +147,40 @@ bool match(std::string_view t, std::string_view q, Match& out) {
             }
         }
     }
+    return true;
+}
+
+bool path_match(std::string_view path, std::string_view q, Match& out) {
+    constexpr int kBasename = 3000, kExactName = 6000;
+    out.score = 0;
+    out.pos.clear();
+    const size_t slash = path.rfind('/');
+    const size_t off = slash == std::string_view::npos ? 0 : slash + 1;
+    const std::string_view bn = path.substr(off);
+    Match m;
+    for(size_t i = 0; i < q.size();) {
+        while(i < q.size() && q[i] == ' ') ++i;
+        size_t j = i;
+        while(j < q.size() && q[j] != ' ') ++j;
+        if(j == i) break;
+        const std::string_view tok = q.substr(i, j - i);
+        i = j;
+        size_t base = 0;
+        int add;
+        if(tok.find('/') == std::string_view::npos && match(bn, tok, m)) {
+            add = m.score + kBasename;
+            if(bn.size() == tok.size()) add += kExactName;
+            base = off;
+        } else if(match(path, tok, m)) {
+            add = m.score;
+        } else {
+            return false;
+        }
+        out.score += add;
+        for(const size_t p : m.pos) out.pos.push_back(p + base);
+    }
+    std::ranges::sort(out.pos);
+    out.pos.erase(std::ranges::unique(out.pos).begin(), out.pos.end());
     return true;
 }
 

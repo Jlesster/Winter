@@ -39,8 +39,8 @@
 
 namespace {
 
-std::optional<size_t> find_open(const PieceTable& t, size_t p, char o, char c,
-                                bool self_open) {
+std::optional<size_t>
+find_open(const PieceTable& t, size_t p, char o, char c, bool self_open) {
     int depth = 0;
     for(size_t i = p + 1; i-- > 0;) {
         const char x = t.at(i);
@@ -57,8 +57,8 @@ std::optional<size_t> find_open(const PieceTable& t, size_t p, char o, char c,
     return std::nullopt;
 }
 
-std::optional<size_t> find_close(const PieceTable& t, size_t open_pos, char o,
-                                 char c) {
+std::optional<size_t>
+find_close(const PieceTable& t, size_t open_pos, char o, char c) {
     int depth = 0;
     for(size_t i = open_pos + 1; i < t.size(); ++i) {
         const char x = t.at(i);
@@ -241,8 +241,8 @@ void paste(bool after, int count, const RegValue& src) {  // p and P
         bool lead_nl = false;
         if(!after) {
             at = E.buf().pt.line_start(E.cy);
-        } else if(const size_t e = E.buf().pt.line_end(static_cast<size_t>(
-                      E.buf().folds.end_of(E.cy)));
+        } else if(const size_t e = E.buf().pt.line_end(
+                      static_cast<size_t>(E.buf().folds.end_of(E.cy)));
                   e == E.buf().pt.size()) {
             // last line has no '\n' to step over: move it to the paste's front
             at = e;
@@ -272,17 +272,24 @@ void paste(bool after, int count, const RegValue& src) {  // p and P
 void paste_indented(bool after, int count, const RegValue& src) {
     PieceTable& pt = E.buf().pt;
     PieceTable::Group g(pt);
-    const size_t first =
-        after ? static_cast<size_t>(E.buf().folds.end_of(E.cy)) + 1 : E.cy;
+    if(src.linewise) {
+        paste(after, count, src);
+        return;
+    }
+    size_t at = cursor_offset();
+    if(after) at = motion::right_op(pt, at, 1).pos;  // same spot paste() uses
+    const auto anchor = indent::paste_anchor(pt, at);
+    const size_t l0 = pt.line_of(at);
     paste(after, count, src);
-    if(src.linewise) return;
-    const size_t n =
-        std::count(src.text.begin(), src.text.end(), '\n') *
-        static_cast<size_t>(std::max(count, 1));
+    const size_t n = std::count(src.text.begin(), src.text.end(), '\n') *
+                     static_cast<size_t>(std::max(count, 1));
     if(n == 0) return;
-    indent::reindent_lines(
-        E.buf().indent, E.buf().syntax, pt, E.buf().eol, first, first + n - 1);
-    apply_motion(motion::to_first_nonblank(pt, pt.line_start(first), 0));
+    const size_t end =
+        at + src.text.size() * static_cast<size_t>(std::max(count, 1));
+    const size_t last = (end == pt.line_start(l0 + n)) ? l0 + n - 1 : l0 + n;
+    indent::shift_block(E.buf().syntax, pt, E.buf().eol, l0, last, anchor);
+    if(anchor.first_complete)  // line l0's indent may have changed
+        apply_motion(motion::to_first_nonblank(pt, pt.line_start(l0), 0));
 }
 
 void paste_over(const Range& r, int count, bool swap_reg) {
@@ -305,22 +312,25 @@ void paste_over(const Range& r, int count, bool swap_reg) {
         s.insert(0, "\n");
     }
     pt.remove(at, n);
+    auto anchor = indent::paste_anchor(pt, at);
+    if(!r.linewise && src.linewise) anchor.first_complete = false;
     pt.insert(at, s);
     const size_t l0 = pt.line_of(at);
     const size_t nl = std::count(s.begin(), s.end(), '\n');
     if(opts.paste_indent && nl) {
-        const size_t first = r.linewise ? l0 : l0 + 1;
         const size_t last =
             (!r.linewise && src.linewise) ? l0 + nl - 1 : l0 + nl;
-        if(last >= first)
-            indent::reindent_lines(
-                E.buf().indent, E.buf().syntax, pt, E.buf().eol, first, last);
+        indent::shift_block(E.buf().syntax, pt, E.buf().eol, l0, last, anchor);
     }
     if(r.linewise || src.linewise)
         apply_motion(motion::to_first_nonblank(
             pt, pt.line_start(r.linewise ? l0 : l0 + 1), 0));
     else {
-        set_cursor_offset(nl ? at : motion::left(pt, at + s.size(), 1).pos);
+        size_t cur = at;
+        if(nl && anchor.first_complete)
+            cur =
+                pt.line_start(l0) + indent::leading_ws(pt.line_text(l0)).size();
+        set_cursor_offset(nl ? cur : motion::left(pt, at + s.size(), 1).pos);
         update_want();
     }
 }
@@ -414,7 +424,9 @@ void bind_op(const char* name, Operator fn, const char* keys) {
 }
 
 // x = dl, D = d$ ...: run an operator with a named motion
-void bind_alias(const char* name, const char* op, const char* mot,
+void bind_alias(const char* name,
+                const char* op,
+                const char* mot,
                 const char* keys) {
     registry().add_action(name,
                           [=](Ctx& c) { run_operator(op, mot, c.count, {}); });
@@ -475,7 +487,9 @@ void run_operator_on(std::string_view op, const Range& r) {
     (*fn)(r);
 }
 
-void run_operator(std::string_view op, std::string_view what, int count,
+void run_operator(std::string_view op,
+                  std::string_view what,
+                  int count,
                   std::string_view arg) {
     const Operator* fn = registry().op(op);
     if(!fn) return;
@@ -505,7 +519,8 @@ void run_operator(std::string_view op, std::string_view what, int count,
 }
 
 // yank_post {regname, kind, first_line, first_col, last_line, last_col}: where
-// the yank came from (1-based, end column exclusive), e.g. for highlight-on-yank
+// the yank came from (1-based, end column exclusive), e.g. for
+// highlight-on-yank
 void announce_yank(const Range& r) {
     const PieceTable& pt = E.buf().pt;
     const size_t a = std::min(r.start, pt.size());
@@ -516,8 +531,10 @@ void announce_yank(const Range& r) {
     const char reg = reg_selected();
     events_emit("yank_post",
                 {reg ? std::string(1, reg) : std::string(),
-                 r.linewise ? "line" : "char", std::to_string(l1 + 1),
-                 std::to_string(col1), std::to_string(l2 + 1),
+                 r.linewise ? "line" : "char",
+                 std::to_string(l1 + 1),
+                 std::to_string(col1),
+                 std::to_string(l2 + 1),
                  std::to_string(col2)});
 }
 

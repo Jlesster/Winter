@@ -34,6 +34,7 @@
 #include <utility>
 #include <vector>
 #include "doc_core.hpp"
+#include "strutil.hpp"
 
 namespace doc {
 namespace {
@@ -48,12 +49,7 @@ bool is_alpha(char c) {
 }
 bool is_alnum(char c) { return is_alpha(c) || (c >= '0' && c <= '9'); }
 
-std::string lower(std::string_view s) {
-    std::string o(s);
-    for(char& c : o)
-        if(c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    return o;
-}
+using strutil::lower;
 
 std::string_view trim(std::string_view s) {
     while(!s.empty() && is_ws(s.front())) s.remove_prefix(1);
@@ -61,23 +57,7 @@ std::string_view trim(std::string_view s) {
     return s;
 }
 
-void put_utf8(std::string& o, uint32_t c) {
-    if(c < 0x80) {
-        o += static_cast<char>(c);
-    } else if(c < 0x800) {
-        o += static_cast<char>(0xC0 | (c >> 6));
-        o += static_cast<char>(0x80 | (c & 0x3F));
-    } else if(c < 0x10000) {
-        o += static_cast<char>(0xE0 | (c >> 12));
-        o += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
-        o += static_cast<char>(0x80 | (c & 0x3F));
-    } else {
-        o += static_cast<char>(0xF0 | (c >> 18));
-        o += static_cast<char>(0x80 | ((c >> 12) & 0x3F));
-        o += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
-        o += static_cast<char>(0x80 | (c & 0x3F));
-    }
-}
+using strutil::put_utf8;
 
 std::vector<std::string_view> split(std::string_view s, char sep) {
     std::vector<std::string_view> out;

@@ -149,7 +149,8 @@ void undofile_load(Buffer& b) {
     Reader r{body};
     if(r.str(8) != std::string_view(kMagic, 8)) return;
     const uint64_t hash = r.u64(), size = r.u64();
-    if(size != b.orig.size() || hash != state_hash(b.orig)) return;
+    const std::string& orig = b.pt.original();
+    if(size != orig.size() || hash != state_hash(orig)) return;
     PieceTable::SavedHistory h;
     h.head = r.u32();
     const uint32_t nrev = r.u32();

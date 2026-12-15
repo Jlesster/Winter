@@ -33,7 +33,8 @@ struct MenuItem {
     size_t id = 0;
     std::string icon;               // drawn before the label (e.g. a devicon)
     uint32_t icon_fg = 0xFFFFFFFF;  // unset = same as the label
-    size_t dim_to = 0;              // label bytes [0, dim_to) drawn dimmed (dir part)
+    size_t dim_to = 0;  // label bytes [0, dim_to) drawn dimmed (dir part)
+    bool header = false;
 };
 
 struct MenuSpec {
@@ -73,8 +74,8 @@ public:
     void set_footer(std::string s) { footer_ = std::move(s); }
 
     size_t size() const { return items_.size(); }
-    size_t selected_index() const { return sel_; }
     const MenuItem* selected() const;
+    const MenuItem& at(size_t i) const { return items_[i]; }
 
 private:
     void layout();

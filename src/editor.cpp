@@ -16,18 +16,23 @@
  */
 
 #include "editor.hpp"
-#include "marks.hpp"
-#include "reg.hpp"
+#include <execinfo.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <cstddef>
 #include <ctime>
+#include <fstream>
+#include <ios>
 #include <string>
 #include "core.hpp"
 #include "edit.hpp"
 #include "events.hpp"
 #include "fold_buf.hpp"
 #include "loop.hpp"
+#include "marks.hpp"
 #include "motion.hpp"
 #include "piece.hpp"
+#include "reg.hpp"
 
 EditorConfig E;
 

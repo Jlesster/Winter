@@ -17,8 +17,14 @@
 
 #include "lsp_actions.hpp"
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <format>
+#include <fstream>
+#include <ios>
 #include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 #include "buflist.hpp"
 #include "command.hpp"
@@ -31,6 +37,7 @@
 #include "lsp_sync.hpp"
 #include "picker.hpp"
 #include "piece.hpp"
+#include "src/core.hpp"
 #include "utf8.hpp"
 
 namespace {
@@ -244,6 +251,8 @@ void lsp_actions_register() {
     lsp_on("window/logMessage", [](LspId, const Json&) {});
 
     lsp_on_request("window/showDocument", [](LspId id, const Json& p) {
+        std::ofstream("/tmp/winter-show.log", std::ios::app)
+            << p.dump() << '\n';
         if(p["external"].as_bool())
             return Json::obj({
                 {"success", false}

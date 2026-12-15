@@ -79,3 +79,17 @@ int text_width(std::string_view s) {
     }
     return w;
 }
+
+std::string clip_cells(std::string_view s, int w) {
+    std::string out;
+    int used = 0;
+    for(size_t i = 0; i < s.size();) {
+        const Decoded d = utf8_decode(s, i);
+        const int cw = cell_width(d.cp, 0);
+        if(used + cw > w) break;
+        out.append(s.substr(i, d.len));
+        used += cw;
+        i += d.len;
+    }
+    return out;
+}

@@ -234,11 +234,6 @@ void qf_add(QfEntry e) {
     g_list.items.push_back(std::move(e));
 }
 
-void qf_set(std::string title, std::vector<QfEntry> entries) {
-    qf_begin(std::move(title));
-    for(QfEntry& e : entries) qf_add(std::move(e));
-}
-
 void qf_context(std::string_view text, int col, int end_col) {
     if(g_list.items.empty()) return;
     QfEntry& e = g_list.items.back();

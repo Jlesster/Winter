@@ -30,6 +30,7 @@
 #include <system_error>
 #include <utility>
 #include <vector>
+#include "strutil.hpp"
 
 namespace fs = std::filesystem;
 
@@ -76,13 +77,7 @@ bool has_call(std::string_view text, std::string_view name, bool ci) {
     return false;
 }
 
-std::string_view trim(std::string_view s) {
-    while(!s.empty() && (s.front() == ' ' || s.front() == '\t'))
-        s.remove_prefix(1);
-    while(!s.empty() && (s.back() == ' ' || s.back() == '\t'))
-        s.remove_suffix(1);
-    return s;
-}
+using strutil::trim;
 
 std::string_view first_word(std::string_view s) {
     s = trim(s);
@@ -173,14 +168,7 @@ std::string build_resolve_path(std::string_view file,
     return join_norm(file, bases.empty() ? root : bases.front());
 }
 
-std::string build_shell_quote(std::string_view s) {
-    std::string out = "'";
-    for(const char c : s) {
-        if(c == '\'') out += "'\\''";
-        else out += c;
-    }
-    return out + "'";
-}
+std::string build_shell_quote(std::string_view s) { return strutil::sh_quote(s); }
 
 void build_register(BuildProvider p) {
     for(BuildProvider& q : table())

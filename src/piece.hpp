@@ -17,8 +17,10 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <optional>
 #include <string>
@@ -91,7 +93,15 @@ public:
     SavedHistory export_history() const;
     bool import_history(const SavedHistory& h);
 
-    explicit PieceTable(std::string_view original = {});
+    // The table owns the text it starts from. With trim_eol, one final '\n'
+    // stays out of the table (the buffer's `eol` flag stands in for it) but
+    // is kept in original(), which is the text exactly as it was given.
+    explicit PieceTable(std::string original = {}, bool trim_eol = false);
+    explicit PieceTable(std::string_view original)
+        : PieceTable(std::string(original)) {}
+    explicit PieceTable(const char* original)
+        : PieceTable(std::string(original)) {}
+    const std::string& original() const { return _orig; }
 
     PieceTable& insert(size_t p, std::string_view text);
     PieceTable& remove(size_t p, size_t n);
@@ -113,28 +123,48 @@ public:
     void for_each_chunk(size_t pos, size_t n,
                         const std::function<void(std::string_view)>& fn) const;
 
+    // An anchor id is a handle: the low 32 bits name a slot, the high 32 a
+    // generation that changes each time the slot is reused, so a stale id
+    // never reaches somebody else's anchor. Ids are never 0.
     size_t anchor_add(size_t pos, Gravity g) {
-        _anchors.push_back({_next_anchor, std::min(pos, size()), g});
-        return _next_anchor++;
+        uint32_t slot;
+        if(!_a_free.empty()) {
+            slot = _a_free.back();
+            _a_free.pop_back();
+        } else {
+            slot = static_cast<uint32_t>(_a_gen.size());
+            _a_gen.push_back(1);
+            _a_idx.push_back(kNoAnchor);
+        }
+        const size_t id = (static_cast<size_t>(_a_gen[slot]) << 32) | slot;
+        _a_idx[slot] = static_cast<uint32_t>(_anchors.size());
+        _anchors.push_back({id, std::min(pos, size()), g});
+        return id;
     }
     std::optional<size_t> anchor_pos(size_t id) const {
-        for(const Anchor& a : _anchors)
-            if(a.id == id) return a.pos;
+        if(const Anchor* a = anchor_find(id)) return a->pos;
         return std::nullopt;
     }
+    // O(1): the last anchor moves into the hole, so _anchors stays dense.
     void anchor_remove(size_t id) {
-        std::erase_if(_anchors, [&](const Anchor& a) { return a.id == id; });
+        const Anchor* a = anchor_find(id);
+        if(!a) return;
+        const uint32_t slot = static_cast<uint32_t>(id);
+        const uint32_t i = _a_idx[slot];
+        if(i + 1 != _anchors.size()) {
+            _anchors[i] = _anchors.back();
+            _a_idx[static_cast<uint32_t>(_anchors[i].id)] = i;
+        }
+        _anchors.pop_back();
+        _a_idx[slot] = kNoAnchor;
+        if(++_a_gen[slot] == 0) _a_gen[slot] = 1;  // 0 would make id 0
+        _a_free.push_back(slot);
     }
     void anchor_set_gravity(size_t id, Gravity g) {
-        for(Anchor& a : _anchors)
-            if(a.id == id) a.g = g;
+        if(Anchor* a = anchor_find(id)) a->g = g;
     }
     void anchor_move(size_t id, size_t pos) {
-        for(Anchor& a : _anchors)
-            if(a.id == id) {
-                a.pos = std::min(pos, size());
-                return;
-            }
+        if(Anchor* a = anchor_find(id)) a->pos = std::min(pos, size());
     }
 
     void begin_group();
@@ -174,15 +204,7 @@ public:
         _on_refused = std::move(f);
     }
 
-    // No undo history at all: edits are applied but not recorded. For
-    // buffers a program rewrites all the time. Turning it on drops what was
-    // recorded. compact() then keeps the add buffer from growing forever.
-    void set_untracked(bool on);
-    bool untracked() const { return _untracked; }
-    void compact();
-
     uint64_t revision() const { return _rev; }
-    std::vector<TextEdit> drain_edits() { return std::exchange(_journal, {}); }
 
     void set_edit_sink(EditSink f) { _on_edit = std::move(f); }
     void set_group_end_sink(std::function<void()> f) {
@@ -225,6 +247,25 @@ private:
         std::vector<Edit> edits{};
     };
 
+    // _anchors is dense and in no particular order; _a_idx maps a handle's
+    // slot to its place in it. A lookup is two loads, however many anchors
+    // there are (multicursor keeps two per cursor).
+    static constexpr uint32_t kNoAnchor = UINT32_MAX;
+    static_assert(sizeof(size_t) == 8, "anchor ids pack slot and generation");
+    bool anchor_live(size_t id) const {
+        const uint32_t slot = static_cast<uint32_t>(id);
+        return slot < _a_gen.size() && _a_gen[slot] == (id >> 32) &&
+               _a_idx[slot] != kNoAnchor;
+    }
+    Anchor* anchor_find(size_t id) {
+        return anchor_live(id) ? &_anchors[_a_idx[static_cast<uint32_t>(id)]]
+                               : nullptr;
+    }
+    const Anchor* anchor_find(size_t id) const {
+        return anchor_live(id) ? &_anchors[_a_idx[static_cast<uint32_t>(id)]]
+                               : nullptr;
+    }
+
     size_t len_of(Id t) const { return t == NIL ? 0 : _n[t].sum_len; }
     size_t lf_of(Id t) const { return t == NIL ? 0 : _n[t].sum_lf; }
 
@@ -247,6 +288,10 @@ private:
     void raw_remove(size_t pos, size_t n, std::vector<Piece>* removed);
     void raw_insert_pieces(size_t pos, const std::vector<Piece>& ps);
     void replace_span(size_t pos, size_t del, const std::vector<Piece>& ins);
+    void replace_span_tracked(TextEdit& te,
+                              size_t pos,
+                              size_t del,
+                              const std::vector<Piece>& ins);
 
     Revision& open_rev();
     void record_insert(size_t pos, size_t add_off, size_t len);
@@ -275,28 +320,31 @@ private:
     void anchors_remove(size_t p, size_t n);
 
     bool _rev_open = false;
-    bool _untracked = false;
     bool _lsp_on = false;
     bool _lsp_u16 = false;
     Id _root = NIL;
     size_t _head = 0;
     size_t _saved_head = 0;
     size_t _max_hist = 0;
-    size_t _next_anchor = 1;
     int _depth = 0;
     uint64_t _rng = 0x9E3779B97F4A7C15ULL;
     uint64_t _rev = 0;
     uint64_t _grp_rev = 0;
-    std::string_view _original{};
+    // Not a string_view into _orig: moving a short (SSO) string moves its
+    // bytes, and a stored view would be left pointing at the old copy.
+    std::string _orig{};
+    size_t _orig_len = 0;  // bytes of _orig inside the table
     std::string _add{};
     std::vector<size_t> _orig_lf{};
     std::vector<size_t> _add_lf{};
     std::vector<Node> _n{};
     std::vector<Id> _free{};
-    std::vector<Revision> _hist{};
-    std::vector<TextEdit> _journal{};
+    std::deque<Revision> _hist{};  // trimmed from the front: no shifting
     std::vector<TextEdit> _deco_q{};
     std::vector<Anchor> _anchors{};
+    std::vector<uint32_t> _a_idx{};   // slot -> index into _anchors
+    std::vector<uint32_t> _a_gen{};   // slot -> current generation
+    std::vector<uint32_t> _a_free{};  // slots to reuse
     std::vector<std::pair<size_t, size_t>> _orphans{};  // filled by anchors_remove
     std::function<void()> _on_group_end;
     std::function<void()> _on_refused;

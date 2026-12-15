@@ -38,7 +38,6 @@ bool parser_builtin(std::string_view lang);  // compiled in
 bool parser_usable(std::string_view lang);   // builtin or installed
 std::string parser_data_dir();               // ~/.local/share/winter
 bool parser_installed(std::string_view lang);
-std::string_view parser_lang_for_ext(std::string_view ext);
 std::string_view parser_lang_for_file(std::string_view basename);
 const TSLanguage* parser_load(std::string_view lang);
 std::string parser_query(std::string_view lang,

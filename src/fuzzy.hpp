@@ -24,11 +24,20 @@
 namespace fuzzy {
 int rank(std::string_view f, std::string_view q);
 
+// True when byte i of f starts a word (after a non-alnum, or a camelCase hump).
+bool word_start(std::string_view f, size_t i);
+
 struct Match {
     int score = 0;
     std::vector<size_t> pos;
 };
 
 bool match(std::string_view text, std::string_view q, Match& out);
+
+
+// Path scoring: space-separated terms are ANDed. Each term matches the
+// basename first (bonus), else the whole path. Higher is better; out.pos are
+// highlight offsets into `path`.
+bool path_match(std::string_view path, std::string_view q, Match& out);
 
 }  // namespace fuzzy

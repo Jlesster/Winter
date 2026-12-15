@@ -262,11 +262,8 @@ bool buffer_goto(std::string_view arg) {
 }
 
 void fill(Buffer& b, const std::string& text) {
-    b.orig = text;
-    b.eol = b.orig.empty() || b.orig.back() == '\n';
-    std::string_view v = b.orig;
-    if(!b.orig.empty() && b.orig.back() == '\n') v.remove_suffix(1);
-    b.pt = PieceTable(v);
+    b.eol = text.empty() || text.back() == '\n';
+    b.pt = PieceTable(text, true);
     b.wire();
     b.cx = b.cy = b.want_rx = b.row_offset = b.col_offset = 0;
 }

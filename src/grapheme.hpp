@@ -48,16 +48,6 @@ int gr_width(std::string_view cluster);
 // characters, 2 for East Asian Wide/Fullwidth, else 1).
 int gr_cp_width(char32_t cp);
 
-// Cluster pieces for the screen: first code point, and the rest of the
-// cluster (marks, ZWJ chain, VS16 ...) as UTF-32, empty for a plain char.
-struct GrCell {
-    char32_t base = U' ';
-    std::u32string tail;
-    int width = 1;
-    size_t len = 0;  // bytes consumed
-};
-GrCell gr_cell(std::string_view s, size_t i);
-
 // Interned cluster tails, so a screen Cell can name one with a plain integer
 // (and equal cells still compare equal frame to frame). 0 = no tail. The
 // table is bounded; once full, new tails come back as 0 and are dropped.

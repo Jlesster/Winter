@@ -16,10 +16,15 @@
  */
 
 #include "lsp_client.hpp"
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
 #include <format>
 #include <map>
 #include <memory>
@@ -27,9 +32,14 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include "file.hpp"
 #include "job.hpp"
 #include "loop.hpp"
 #include "lsp_reader.hpp"
+#include "state.hpp"
+#include "strutil.hpp"
+
+using strutil::sh_quote;
 
 namespace {
 enum class State { Starting, Ready, Dead };
@@ -48,6 +58,15 @@ struct Client {
     std::string err_tail;
     std::string fail_reason;
     bool stopping = false;
+    int log_fd = -1;
+    std::string err_line;  // partial stderr line, for the log
+
+    Client() = default;
+    Client(const Client&) = delete;
+    Client& operator=(const Client&) = delete;
+    ~Client() {
+        if(log_fd >= 0) close(log_fd);
+    }
 };
 
 std::vector<std::unique_ptr<Client>> g_clients;
@@ -63,14 +82,65 @@ Client* get(LspId id) {
     return nullptr;
 }
 
-std::string sh_quote(std::string_view s) {
-    std::string o = "'";
-    for(const char ch : s) {
-        if(ch == '\'') o += "'\\''";
-        else o += ch;
+std::string stamp() {
+    timespec ts{};
+    clock_gettime(CLOCK_REALTIME, &ts);
+    tm t{};
+    localtime_r(&ts.tv_sec, &t);
+    char b[16];
+    strftime(b, sizeof b, "%H:%M:%S", &t);
+    return std::format("{}.{:03}", b, ts.tv_nsec / 1000000);
+}
+
+int open_log(std::string_view name) {
+    const std::string sd = state_dir();
+    if(sd.empty()) return -1;
+    std::string safe(name);
+    for(char& ch : safe)
+        if(ch == '/') ch = '_';
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::create_directories(sd + "/log", ec);
+    const std::string path = sd + "/log/lsp-" + safe + ".log";
+    struct stat st{};
+    if(stat(path.c_str(), &st) == 0 && st.st_size > (4 << 20))
+        fs::rename(path, path + ".1", ec);  // keep one old log
+    return open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+}
+
+template <class... A>
+void trace(Client& c, std::format_string<A...> fmt, A&&... a) {
+    if(c.log_fd < 0) return;
+    std::string line = stamp();
+    line += ' ';
+    line += std::format(fmt, std::forward<A>(a)...);
+    line += '\n';
+    write_all(c.log_fd, line);
+}
+
+void trace_msg(Client& c, std::string_view dir, const Json& m) {
+    if(c.log_fd < 0) return;
+    const bool has_id = m.has("id"), has_method = m.has("method");
+    if(has_method && has_id)
+        trace(c, "{} request {} #{}", dir, m["method"].as_str(),
+              m["id"].as_int(-1));
+    else if(has_method) trace(c, "{} notify {}", dir, m["method"].as_str());
+    else if(m.has("error"))
+        trace(c, "{} reply #{} ERROR {}: {}", dir, m["id"].as_int(-1),
+              m["error"]["code"].as_int(0), m["error"]["message"].as_str());
+    else trace(c, "{} reply #{}", dir, m["id"].as_int(-1));
+}
+
+void log_stderr(Client& c, std::string_view d) {
+    c.err_line.append(d);
+    for(size_t nl; (nl = c.err_line.find('\n')) != std::string::npos;) {
+        trace(c, "[stderr] {}", std::string_view(c.err_line).substr(0, nl));
+        c.err_line.erase(0, nl + 1);
     }
-    o += '\'';
-    return o;
+    if(c.err_line.size() > 16384) {
+        trace(c, "[stderr] {}", c.err_line);
+        c.err_line.clear();
+    }
 }
 
 std::string frame(const Json& msg) {
@@ -82,9 +152,11 @@ std::string frame(const Json& msg) {
 
 void send(Client& c, const Json& msg, bool force = false) {
     if(c.state == State::Dead) return;
+    trace_msg(c, "->", msg);
     std::string f = frame(msg);
     if(c.state == State::Starting && !force) c.queued.push_back(std::move(f));
-    else job_write(c.job, f);
+    else if(!job_write(c.job, f))
+        trace(c, "write to server stdin failed (pipe closed?)");
 }
 
 Json make_msg(std::string_view method, Json params) {
@@ -116,6 +188,7 @@ void reply_error(Client& c, const Json& id, int code, std::string_view msg) {
 }
 
 void fail(Client& c, std::string reason) {
+    trace(c, "killing server (SIGTERM) ourselves: {}", reason);
     if(c.fail_reason.empty()) c.fail_reason = std::move(reason);
     job_kill(c.job);
 }
@@ -162,6 +235,7 @@ void on_server_request(Client& c, const Json& m) {
 void dispatch(LspId id, const Json& m) {
     Client* c = get(id);
     if(!c) return;
+    trace_msg(*c, "<-", m);
     const bool has_id = m.has("id"), has_method = m.has("method");
     if(has_method && has_id) {
         on_server_request(*c, m);
@@ -186,12 +260,14 @@ void on_data(LspId id, std::string_view d) {
     const bool ok = c->reader.feed(d, bodies);
     for(const std::string& b : bodies)
         if(const auto m = Json::parse(b)) dispatch(id, *m);
+        else trace(*c, "<- unparsable body ({} bytes)", b.size());
     if(!ok) fail(*c, "protocol error (bad Content-Length framing)");
 }
 
 void on_stderr(LspId id, std::string_view d) {
     Client* c = get(id);
     if(!c) return;
+    log_stderr(*c, d);
     c->err_tail.append(d);
     constexpr size_t kKeep = 16384;
     if(c->err_tail.size() > kKeep)
@@ -201,6 +277,7 @@ void on_stderr(LspId id, std::string_view d) {
 void on_job_exit(LspId id, JobResult r) {
     Client* c = get(id);
     if(!c) return;
+    const State was = c->state;
     c->state = State::Dead;
     std::string reason = c->fail_reason;
     if(reason.empty()) {
@@ -210,6 +287,15 @@ void on_job_exit(LspId id, JobResult r) {
                                  c->spec.cmd.empty() ? "" : c->spec.cmd[0]);
         else reason = std::format("exited with code {}", r.code);
     }
+    if(!c->err_line.empty()) trace(*c, "[stderr] {}", c->err_line);
+    // job.cpp reports death-by-signal as 128 + signal
+    trace(*c, "EXIT code={}{} was={} stopping={} pending={} reason: {}",
+          r.code,
+          r.code > 128 ? std::format(" (signal {}: {})", r.code - 128,
+                                     strsignal(r.code - 128))
+                       : std::string{},
+          was == State::Ready ? "ready" : "starting", c->stopping,
+          c->pending.size(), reason);
     auto pending = std::move(c->pending);
     c->pending.clear();
     for(auto& [rid, cb] : pending)
@@ -367,6 +453,7 @@ void send_initialize(Client& c) {
         c->encoding = std::string(c->caps["positionEncoding"].as_str("utf-16"));
         job_write(c->job, frame(make_msg("initialized", Json::obj())));
         c->state = State::Ready;
+        trace(*c, "initialized, position encoding {}", c->encoding);
         for(const std::string& f : c->queued) job_write(c->job, f);
         c->queued.clear();
         if(const auto ready = c->spec.on_ready) ready(id);
@@ -389,6 +476,8 @@ LspId lsp_start(LspSpec spec) {
     c->id = ++g_next_id;
     const LspId id = c->id;
     c->spec = std::move(spec);
+    c->log_fd = open_log(c->spec.name);
+    trace(*c, "---- start: {}", cmd);
 
     JobSpec js;
     js.cmd = std::move(cmd);
@@ -399,7 +488,10 @@ LspId lsp_start(LspSpec spec) {
     js.on_err = [id](std::string_view d) { on_stderr(id, d); };
     js.on_exit = [id](JobResult r) { on_job_exit(id, std::move(r)); };
     c->job = job_start(std::move(js));
-    if(c->job == 0) return 0;
+    if(c->job == 0) {
+        trace(*c, "job_start failed");
+        return 0;
+    }
     g_clients.push_back(std::move(c));
     send_initialize(*g_clients.back());
     return id;
@@ -437,13 +529,17 @@ void lsp_stop(LspId id) {
     Client* c = get(id);
     if(!c || c->state == State::Dead || c->stopping) return;
     c->stopping = true;
+    trace(*c, "stop requested ({})",
+          c->state == State::Ready ? "ready" : "starting");
     if(c->state == State::Ready)
         lsp_request(id, "shutdown", Json(), [id](const Json&, const Json&) {
             lsp_notify(id, "exit");
         });
     else job_kill(c->job);
-    loop_after(2000,
-               [job = c->job] { job_kill(job); });  // ids are never reused
+    loop_after(2000, [id, job = c->job] {  // ids are never reused
+        if(Client* cl = get(id)) trace(*cl, "no exit 2s after stop, SIGTERM");
+        job_kill(job);
+    });
 }
 
 void lsp_on(std::string_view method, LspNotify fn) {

@@ -49,6 +49,9 @@
 #include "term_panel.hpp"
 #include "window.hpp"
 #include "window_ed.hpp"
+#include "strutil.hpp"
+
+using strutil::read_file;
 
 namespace fs = std::filesystem;
 
@@ -65,28 +68,9 @@ std::string env_or(const char* k, const char* def) {
     return v && *v ? v : def;
 }
 
-bool read_file(const std::string& p, std::string& out) {
-    std::ifstream in(p, std::ios::binary);
-    if(!in) return false;
-    out.assign(std::istreambuf_iterator<char>(in),
-               std::istreambuf_iterator<char>());
-    return true;
-}
+std::string trim(std::string_view s) { return std::string(strutil::trim(s)); }
 
-std::string trim(std::string_view s) {
-    while(!s.empty() && (s.front() == ' ' || s.front() == '\t'))
-        s.remove_prefix(1);
-    while(!s.empty() && (s.back() == ' ' || s.back() == '\t'))
-        s.remove_suffix(1);
-    return std::string(s);
-}
-
-std::string last_line(std::string_view s) {
-    while(!s.empty() && (s.back() == '\n' || s.back() == '\r'))
-        s.remove_suffix(1);
-    const size_t nl = s.rfind('\n');
-    return std::string(nl == std::string_view::npos ? s : s.substr(nl + 1));
-}
+using strutil::last_line;
 
 // mtime in ns of a file or directory; 0 when it doesn't exist. Every cache
 // below is keyed on one of these, so nothing needs hand-invalidating (the
@@ -224,11 +208,8 @@ Buffer* doc_buffer() {
 void fill(Buffer& b, const std::string& text, const std::string& name) {
     b.filename = name;  // ends in .md: that is what turns markdown rendering on
     b.nofile = true;
-    b.orig = text;
     b.eol = text.empty() || text.back() == '\n';
-    std::string_view v = b.orig;
-    if(!b.orig.empty() && b.orig.back() == '\n') v.remove_suffix(1);
-    b.pt = PieceTable(v);
+    b.pt = PieceTable(text, true);
     b.wire();
     b.pt.locked = true;  // read-only
     b.cx = b.cy = b.want_rx = b.row_offset = b.col_offset = 0;
@@ -311,20 +292,7 @@ bool show(const std::string& rel,
 
 // ---- saved html in w3m ------------------------------------------------------
 
-bool have_exe(const char* exe) {
-    const char* path = std::getenv("PATH");
-    if(!path) return false;
-    std::string_view rest = path;
-    while(!rest.empty()) {
-        const size_t c = rest.find(':');
-        const std::string dir(rest.substr(0, c));
-        if(!dir.empty() && access((dir + "/" + exe).c_str(), X_OK) == 0)
-            return true;
-        if(c == std::string_view::npos) break;
-        rest.remove_prefix(c + 1);
-    }
-    return false;
-}
+using strutil::have_exe;
 
 void open_html_file(const std::string& rel_html,
                     const std::string& frag,

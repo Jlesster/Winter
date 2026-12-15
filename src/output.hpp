@@ -76,7 +76,6 @@ void output_close();  // dock and float
 bool output_visible();
 void output_focus(bool on);  // opens the pane first when it is hidden
 void output_toggle();        // open (unfocused) or close
-bool output_focused();
 OutId output_current();  // last begun run, 0 = none
 
 // The pane itself (geometry, drawing, keys) lives in the dock host: dock.hpp.

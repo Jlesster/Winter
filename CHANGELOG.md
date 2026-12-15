@@ -4,6 +4,102 @@ All notable changes to winter are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/) (pre-1.0: minor bumps may break things).
 
+## [0.2.0] - 2026-12-15
+
+winter gets its own language-server package manager (`:lsp install`), much
+broader filetype detection, asynchronous highlighting queries, built-in
+completion sources, and HTML-aware editing.
+
+### Added
+
+#### Language servers
+- **`:lsp install|uninstall|update|list|sync|info`**: winter's own Mason.
+  Recipes come from a prebuilt `lspdb.json` (nvim-lspconfig definitions joined
+  with mason-registry recipes, published as Winter-LSPDB) that winter keeps
+  fresh in the background. Backends: GitHub release assets, npm, PyPI, cargo
+  and Go. Packages land in `<data>/lsp/packages/<pkg>/` with executables in
+  `<data>/lsp/bin/`; nothing is installed system-wide and PATH is untouched.
+  A failed reinstall leaves the previous version in place.
+- A server winter installed wins over one on PATH; a server that is nowhere
+  gives a hint instead of a failed spawn. Winter-managed servers are enabled
+  automatically, and buffers that lacked a server pick it up once installed.
+- Servers start in the file's project root: `root_markers` are walked up from
+  the file, `workspace_required` is honoured, and a fixed `root_dir` wins.
+- A picker for browsing, installing and updating servers, with live progress.
+
+#### Filetypes
+- Detection now consults linguist's `heuristics.yml` for extensions several
+  languages share (`.h` as C/C++/Objective-C, `.m`, `.pl`, `.ts`, ...), path
+  tails and application config directories (`~/.ssh`, `~/.config/hypr`,
+  `/etc/nginx`), `#!` / `env -S` shebangs, and, as a last resort, a parse
+  probe with the installed config-style grammars.
+- `jsonl` as a narrower kind of `json`: highlighting and servers are
+  unchanged, formatters can differ.
+
+#### Editing
+- **Colour literal preview** (`colorhl`, short `chl`, on by default): `#rgb`,
+  `#rgba`, `#rrggbb`, `#rrggbbaa`, `0xRRGGBB` and `rgb()` / `rgba()` show
+  their colour inline.
+- **HTML**: `<` and `>` auto-pair (in C/C++ only after `#include`, in HTML only
+  where a tag can start), typing `>` closes the tag, `<div>|</div>` splits
+  onto its own lines, and indent follows open tags (`<html>`, `<head>` stay
+  flush).
+- `:wqall` / `:wqa` and the Vim aliases `xall` / `xa`.
+
+#### Completion
+- **Built-in sources** answer from the buffer when a server knows nothing about
+  the file (mesonlsp returns nothing in `meson.options`) or none is running.
+  They merge with server items, and the server's item wins on a label clash.
+- Callables from servers that send bare names (neocmakelsp) get their call
+  parentheses added.
+
+#### Terminal and UI
+- **`K` opens the web link under the cursor** in the browser, falling back to
+  the most recent link above. It follows URLs wrapped over several rows and
+  leaves trailing punctuation off.
+- Pickers gain an optional **preview pane** (`on_preview`), reflow when the
+  terminal is resized, and rank recent items with a small decaying bonus.
+- `winter.format.plan()` returns what would run on the current buffer, for
+  checking a `by_ft` table.
+
+#### Diagnostics for development
+- `WINTER_STARTUP_LOG=<file>` appends per-stage startup timings.
+- `WINTER_TS_NOPRUNE=1` compiles highlight queries unpruned, for comparison.
+
+### Changed
+
+- **Highlight queries compile on a worker thread** and patterns whose captures
+  the theme never styles are pruned first, which was most of the cost of
+  opening a file. Injection `#offset!` (same-row) and `#gsub!` metadata are
+  supported, and HTML-like grammars use per-depth tag handling.
+- Undo and redo send the exact edit to the language server instead of a
+  full-text `didChange`.
+- Large buffers: wrap computation is memoised per frame, off-screen marks are
+  skipped, files are read with one exact-size allocation, and markdown skips
+  reparsing while you type (it parses once typing pauses). Anchors in the
+  piece table are O(1) to remove and use generation-tagged handles, so a stale
+  id can never reach another anchor. Typing appends grow the rightmost piece
+  in place.
+- Shared string and file helpers moved into `strutil.hpp`.
+- Build: `lua` resolves with the subproject fallback, `threads` is a
+  dependency, and `tests/` is skipped for cross builds.
+- Startup pins the malloc mmap and trim thresholds.
+
+### Fixed
+
+- A selection that starts above the viewport now paints its visible part.
+- clangd answering from a stale preamble no longer cancels the refresh paint.
+- Completion no longer discards a pending reply when you keep typing the same
+  word; the menu refilters against the longer prefix.
+- A language server killed by a signal reports `128 + signal`.
+- Rainbow delimiters broke as soon as an open or close went out of view.
+- Pasting in a python file constantly indented +1 due to scanning for previous
+  non blank lines only.
+
+### Removed
+
+- `src/operator.hpp`.
+
 ## [0.1.4] - 2026-11-26
 
 Test cases added to tests/meson.build and validity checked. all 24 tests pass.

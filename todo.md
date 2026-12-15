@@ -5,4 +5,4 @@
 
 # bugs
 
-- :Doc use is ambiguous and needs ft type deduction
+- lsp shits the bed with multicursor inserts and needs a reload to reset the diagnostics

@@ -235,21 +235,6 @@ int gr_width(std::string_view cl) {
     return w;
 }
 
-GrCell gr_cell(std::string_view s, size_t i) {
-    GrCell c;
-    const size_t e = gr_next(s, i);
-    c.len = e - i;
-    const Decoded d = utf8_decode(s, i);
-    c.base = d.cp;
-    for(size_t k = i + d.len; k < e;) {
-        const Decoded x = utf8_decode(s, k);
-        c.tail += x.cp;
-        k += x.len;
-    }
-    c.width = gr_width(s.substr(i, e - i));
-    return c;
-}
-
 uint32_t gr_tail_intern(std::u32string_view tail) {
     if(tail.empty()) return 0;
     Tails& t = tails();

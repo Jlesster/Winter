@@ -22,17 +22,11 @@
 #include <functional>
 #include "piece.hpp"
 
-struct Pos16 {
-    uint32_t line;
-    uint32_t col;
-};
-
 struct EditEvent {
     size_t pos;
     size_t old_len;
     size_t new_len;
     TSPoint start_pt, old_end_pt, new_end_pt;
-    Pos16 start16, old_end16;
     uint64_t version;
     Origin origin;
     const PieceTable* src = nullptr;

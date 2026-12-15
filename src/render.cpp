@@ -23,14 +23,17 @@
 #include <cstdint>
 #include <ctime>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "buffer.hpp"
 #include "buflist.hpp"
+#include "colorhl.hpp"
 #include "columns.hpp"
 #include "command.hpp"
 #include "complete.hpp"
@@ -278,16 +281,16 @@ struct RowPos {  // a screen-row position: file line + wrapped segment of it
     auto operator<=>(const RowPos&) const = default;
 };
 
+// Width of wrapped segment `idx`: the first row uses the full width,
+// continuation rows lose P columns to the indicator prefix.
+int seg_w(size_t idx, int W, int P) { return idx == 0 ? W : std::max(1, W - P); }
+
 // rx where each wrapped segment of `line` starts. A wide char never straddles
 // a break; a tab may (put_line clips it per segment). The cursor line gets an
 // extra row when the cursor sits just past a full last segment (insert mode).
-std::vector<int> wrap_starts(int line, int W) {
+std::vector<int> wrap_compute(int line, int W) {
     const int P = wrap_prefix_cols();
-    // The first row uses the full width; continuation rows lose P columns to
-    // the indicator prefix.
-    const auto seg_width = [W, P](size_t idx) {
-        return idx == 0 ? W : std::max(1, W - P);
-    };
+    const auto seg_width = [W, P](size_t idx) { return seg_w(idx, W, P); };
     const std::string raw = E.buf().pt.line_text(line);
     SubstView view;  // a concealed markdown line wraps as it is drawn
     const std::string_view text = md_line_view(line, raw, W, view)
@@ -309,32 +312,67 @@ std::vector<int> wrap_starts(int line, int W) {
         }
         rx += w;
     }
-    const int last_w = seg_width(st.size() - 1);
-    if(line == E.cy && g_crx >= s + last_w) st.push_back(s + last_w);
+    return st;
+}
+
+// Per-frame memo of wrap_compute(). Everything the result depends on is in the
+// key (buffer + revision, width, prefix, mode, cursor line, visual range,
+// theme) and editor_scroll() drops it at the start of each frame, so an option
+// flip between frames (conceal, tabstop, ...) is picked up next frame.
+struct WrapMemo {
+    uint64_t buf = 0, rev = 0, theme = 0;
+    int W = -1, P = -1, mode = -1, cy = -1;
+    size_t vlo = 0, vhi = 0;
+    std::unordered_map<int, std::vector<int>> rows;
+} g_wm;
+
+const std::vector<int>& wrap_base(int line, int W) {
+    const Buffer& b = E.buf();
+    WrapMemo k;
+    k.buf = b.id;
+    k.rev = b.pt.revision();
+    k.theme = theme_rev();
+    k.W = W;
+    k.P = wrap_prefix_cols();
+    k.mode = static_cast<int>(E.mode);
+    k.cy = E.cy;
+    if(E.mode == VISUAL) {
+        const Range r = visual_range();
+        k.vlo = r.start;
+        k.vhi = r.end;
+    }
+    if(k.buf != g_wm.buf || k.rev != g_wm.rev || k.theme != g_wm.theme ||
+       k.W != g_wm.W || k.P != g_wm.P || k.mode != g_wm.mode ||
+       k.cy != g_wm.cy || k.vlo != g_wm.vlo || k.vhi != g_wm.vhi) {
+        k.rows = {};
+        g_wm = std::move(k);
+    }
+    auto [it, fresh] = g_wm.rows.try_emplace(line);
+    if(fresh) it->second = wrap_compute(line, W);
+    return it->second;
+}
+
+// The cursor line gets one extra row when the cursor sits just past a full
+// last segment (insert mode). Depends on g_crx, so it stays out of the memo.
+bool wrap_extra_row(int line, int W, const std::vector<int>& st) {
+    return line == E.cy &&
+           g_crx >= st.back() + seg_w(st.size() - 1, W, wrap_prefix_cols());
+}
+
+std::vector<int> wrap_starts(int line, int W) {
+    std::vector<int> st = wrap_base(line, W);
+    if(wrap_extra_row(line, W, st))
+        st.push_back(st.back() + seg_w(st.size() - 1, W, wrap_prefix_cols()));
     return st;
 }
 
 int rows_of(int line, int W) {
-    return static_cast<int>(wrap_starts(line, W).size());
+    const std::vector<int>& st = wrap_base(line, W);
+    return static_cast<int>(st.size()) + (wrap_extra_row(line, W, st) ? 1 : 0);
 }
 
 int seg_of(const std::vector<int>& st, int rx) {
     return static_cast<int>(std::ranges::upper_bound(st, rx) - st.begin()) - 1;
-}
-
-RowPos step_down(RowPos p, int n, int W) {  // n screen rows forward
-    const int total = E.num_rows();
-    while(n > 0 && p.line < total) {
-        const int left = rows_of(p.line, W) - p.sub;
-        if(n < left) {
-            p.sub += n;
-            return p;
-        }
-        n -= left;
-        p.line = fs().next_visible(p.line);  // closed folds draw as one row
-        p.sub = 0;
-    }
-    return p;
 }
 
 RowPos step_up(RowPos p, int n, int W) {  // n screen rows back, clamps at 0
@@ -384,6 +422,7 @@ static void scroll_wrapped(int so, int bot, int pad) {
 }
 
 void editor_scroll() {
+    g_wm.rows.clear();  // wrap memo is per frame (see WrapMemo)
     fold_snap_cursor();  // the cursor never rests inside a closed fold
     E.rx = cx_to_rx(E.buf().pt.line_text(E.cy), E.cx);
     g_crx = cursor_rx();
@@ -491,6 +530,7 @@ void editor_draw_rows() {
             }
         }
     }
+    E.buf().syntax.poll();  // adopt a query the worker finished
     E.buf().syntax.rainbow_prepare(base, view_end);
     const int g = gutter();
     const auto mark_rows = mark_lines(E.buf().id);
@@ -513,6 +553,7 @@ void editor_draw_rows() {
     std::vector<Span> pv_syn;
     E.buf().sync_anchors();
     md_buffer_refresh(E.buf());
+    colorhl_refresh(E.buf(), base, view_end);
     const bool wrap = opts.wrap;
     int cur_line = first;  // the file line drawn on this screen row
     int seg = wrap ? E.row_sub : 0;
@@ -763,18 +804,39 @@ void draw_extra_cursors() {
                                theme_ui("ui.visual", Style{.bg = 0x45475a}));
     const PieceTable& pt = E.buf().pt;
 
+    // Byte range of the lines that can be on screen (a line takes at least
+    // one row, so the row count bounds the line count). Marks outside it are
+    // skipped before any per-mark work.
+    const int last_line = std::clamp(
+        fs().line_at_row(fs().visible_row(E.row_offset) + rows),
+        0,
+        E.num_rows() - 1);
+    const size_t vis_lo = pt.line_start(static_cast<size_t>(
+        std::clamp(E.row_offset, 0, E.num_rows() - 1)));
+    const size_t vis_hi = pt.line_end(static_cast<size_t>(last_line));
+
+    // One line's text and wrap starts, reused while painting runs along it.
+    size_t c_line = std::string::npos;
+    std::string c_text;
+    std::vector<int> c_starts;
+
     const auto paint = [&](size_t off, const Style& st) {
         const LineCol lc = pt.to_linecol(std::min(off, pt.size()));
         const int line = static_cast<int>(lc.line);
         if(fs().head_of(line) != line) return;  // inside a closed fold
-        const int rx =
-            cx_to_rx(pt.line_text(lc.line), static_cast<int>(lc.col));
+        if(lc.line != c_line) {
+            c_line = lc.line;
+            c_text = pt.line_text(lc.line);
+            c_starts.clear();
+        }
+        const int rx = cx_to_rx(c_text, static_cast<int>(lc.col));
         int x, y;
         if(!opts.wrap) {
             x = base + rx - E.col_offset;
             y = oy + fs().visible_row(line) - fs().visible_row(E.row_offset);
         } else {
-            const auto starts = wrap_starts(line, W);
+            if(c_starts.empty()) c_starts = wrap_starts(line, W);
+            const std::vector<int>& starts = c_starts;
             const int seg = seg_of(starts, rx);
             if(line < E.row_offset || (line == E.row_offset && seg < E.row_sub))
                 return;
@@ -788,14 +850,16 @@ void draw_extra_cursors() {
 
     for(const McMark& m : mc_marks()) {
         if(E.mode == VISUAL && m.anchor != m.pos) {
-            const size_t lo = std::min(m.pos, m.anchor);
-            const size_t hi = std::max(m.pos, m.anchor);
+            // clipped to the screen, so a selection that starts above the
+            // view still paints the part you can see
+            const size_t lo = std::max(std::min(m.pos, m.anchor), vis_lo);
+            const size_t hi = std::min(std::max(m.pos, m.anchor), vis_hi + 1);
             int budget = 4000;  // a huge selection is not worth painting
             for(size_t o = lo; o < hi && budget-- > 0;
                 o += std::max<size_t>(utf8_seq_len(pt.at(o)), 1))
                 paint(o, sel);
         }
-        paint(m.pos, cur);
+        if(m.pos >= vis_lo && m.pos <= vis_hi) paint(m.pos, cur);
     }
 }
 
@@ -1092,10 +1156,14 @@ void draw_hover_windows(const Viewport& vp) {
 }  // namespace
 
 void editor_refresh_screen() {
+    bool resized = false;
     if(resize_pending()) {
         resize_ack();  // clear first: a resize during the query re-arms it
         int rows, cols;
-        if(query_window_size(&rows, &cols) == 0) render_resize(rows, cols);
+        if(query_window_size(&rows, &cols) == 0) {
+            render_resize(rows, cols);
+            resized = true;
+        }
     }
     static uint64_t theme_seen = 0;
     if(const uint64_t r = theme_rev(); r != theme_seen) {
@@ -1117,6 +1185,7 @@ void editor_refresh_screen() {
             scr.set_scroll_rows(win::count() == 1 ? area - 1 : 0);
         win_apply_rect(win::focus());
     }
+    if(resized) overlay_resized();
     lsp_sync_tick();
     emit_change_events();
     hover_tick();

@@ -1,3 +1,6 @@
+<p align="center">
+  <img src="assets/logo.png" alt="project logo" width="200">
+</p>
 <h1 align="center">❄️ winter</h1>
 
 <p align="center">

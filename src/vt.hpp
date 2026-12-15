@@ -129,7 +129,6 @@ private:
     // parser
     void step(unsigned char b);
     void ground(unsigned char b);
-    void utf8_byte(unsigned char b);
     void c0(unsigned char b);
     void esc_dispatch(unsigned char b);
     void csi_dispatch(unsigned char b);

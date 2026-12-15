@@ -1,0 +1,6 @@
+#!/bin/sh
+
+export PKG_CONFIG_SYSROOT_DIR=/usr/aarch64-linux-gnu
+export PKG_CONFIG_LIBDIR=/usr/aarch64-linux-gnu/usr/lib/pkgconfig:/usr/aarch64-linux-gnu/usr/share/pkgconfig
+
+exec pkg-config "$@"

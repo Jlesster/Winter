@@ -53,6 +53,7 @@ struct OverlaySpec {
     std::function<bool(int)> on_key;
     std::function<void()> on_close;
     std::function<void(OverlayId)> on_paint;
+    std::function<void()> on_resize;
 
     std::string title;   // drawn in the top border, framed only
     std::string footer;  // drawn in the bottom border, right aligned
@@ -86,7 +87,8 @@ OverlayId overlay_open(OverlaySpec spec);
 void overlay_edit(OverlayId id, const std::function<void(OverlaySpec&)>& fn);
 void overlay_close(OverlayId id);
 void overlay_close_all();
-bool overlay_any();
+void overlay_resized();
+bool overlay_size(OverlayId id, int& w, int& h);
 
 void overlay_clear(OverlayId id, Style bg = {});
 int overlay_put(OverlayId id, int x, int y, std::string_view text, Style st);
@@ -99,7 +101,6 @@ bool overlay_modal();
 void overlay_set_title(OverlayId id, std::string title);
 void overlay_set_footer(OverlayId id, std::string footer);
 void overlay_set_cursor(OverlayId id, int x, int y);
-bool overlay_cursor(const Viewport& v, int& sx, int& sy,
-                    bool* block = nullptr);
+bool overlay_cursor(const Viewport& v, int& sx, int& sy, bool* block = nullptr);
 
 uint64_t overlay_stamp();

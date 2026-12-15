@@ -17,17 +17,17 @@
 
 #include "lsp_apply.hpp"
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <format>
-#include <vector>
-#include <cstdint>
 #include <fstream>
 #include <string_view>
 #include <system_error>
+#include <vector>
 #include "buflist.hpp"
-#include "lsp_sync.hpp"
 #include "diag.hpp"
 #include "editor.hpp"
+#include "lsp_sync.hpp"
 #include "motion.hpp"
 #include "piece.hpp"
 
@@ -111,10 +111,10 @@ void retarget_buffers(const fs::path& from, const fs::path& to) {
         if(b.filename.empty()) continue;
         const fs::path rel =
             norm(fs::absolute(b.filename).string()).lexically_relative(from);
-            if(rel.empty() || *rel.begin() == "..") continue;
-            lsp_sync_detach(b);
-            b.filename = (rel == "." ? to : to / rel).string();
-            lsp_sync_attach(b);
+        if(rel.empty() || *rel.begin() == "..") continue;
+        lsp_sync_detach(b);
+        b.filename = (rel == "." ? to : to / rel).string();
+        lsp_sync_attach(b);
     }
 }
 
@@ -124,7 +124,7 @@ void close_under(const fs::path& root) {
         if(b.filename.empty()) continue;
         const fs::path rel =
             norm(fs::absolute(b.filename).string()).lexically_relative(root);
-            if(!rel.empty() && *rel.begin() != "..") buffer_close(i, true);
+        if(!rel.empty() && *rel.begin() != "..") buffer_close(i, true);
     }
 }
 
@@ -204,6 +204,10 @@ bool convert(FileEdits& f, bool utf16, std::string& err) {
                 return false;
             }
             c.text = std::string(e["newText"].as_str());
+            if(f.buf->eol && c.text.ends_with('\n') &&
+               r["end"]["line"].as_int() >=
+                   static_cast<int64_t>(pt.line_count()))
+                c.text.pop_back();
             f.changes.push_back(std::move(c));
         }
     }
@@ -250,8 +254,8 @@ std::vector<Change> split_by_lines(const std::string& old, const Change& c) {
     for(size_t i = n; i-- > 0;)
         for(size_t j = m; j-- > 0;)
             at(i, j) = a[pre + i] == b[pre + j]
-                ? at(i + 1, j + 1) + 1
-                : std::max(at(i + 1, j), at(i, j + 1));
+                           ? at(i + 1, j + 1) + 1
+                           : std::max(at(i + 1, j), at(i, j + 1));
 
     std::vector<size_t> aoff(a.size() + 1, 0);
     for(size_t i = 0; i < a.size(); ++i) aoff[i + 1] = aoff[i] + a[i].size();
@@ -305,14 +309,14 @@ bool apply_edits(FileEdits& f, ApplyResult& res) {
     bool inside = false;
     for(const Change& c : f.changes) {
         const std::ptrdiff_t d = static_cast<std::ptrdiff_t>(c.text.size()) -
-            static_cast<std::ptrdiff_t>(c.end - c.start);
-            if(c.end <= cur) delta += d;
-            else if(c.start < cur) {
-                new_cur =
-                    static_cast<size_t>(static_cast<std::ptrdiff_t>(c.start) + delta);
-                    inside = true;
-                    break;
-            }
+                                 static_cast<std::ptrdiff_t>(c.end - c.start);
+        if(c.end <= cur) delta += d;
+        else if(c.start < cur) {
+            new_cur = static_cast<size_t>(static_cast<std::ptrdiff_t>(c.start) +
+                                          delta);
+            inside = true;
+            break;
+        }
     }
     if(!inside)
         new_cur = static_cast<size_t>(static_cast<std::ptrdiff_t>(cur) + delta);
@@ -326,7 +330,10 @@ bool apply_edits(FileEdits& f, ApplyResult& res) {
         }
     }
     if(current) {
-        set_cursor_offset(motion::clamp_normal(pt, new_cur));
+        const bool ins =
+            E.mode == EditorMode::INSERT || E.mode == EditorMode::REPLACE;
+        set_cursor_offset(ins ? std::min(new_cur, pt.size())
+                              : motion::clamp_normal(pt, new_cur));
     } else {
         const size_t at = std::min(first, pt.size());
         const size_t line = pt.line_of(at);
@@ -353,15 +360,15 @@ ApplyResult lsp_apply_workspace_edit(LspId server, const Json& edit) {
         if(s.kind != Step::Edit) continue;
         if(std::ranges::find(made, s.file.path) != made.end()) continue;
         Buffer* b = buffer_get(s.file.path);
-        if(!b)
-            return {false, std::format("cannot open {}", s.file.path), 0, 0};
+        if(!b) return {false, std::format("cannot open {}", s.file.path), 0, 0};
         if(s.version >= 0) {
             const auto v = lsp_sync_version(*b);
             if(v && *v != s.version)
                 return {false,
-                    s.file.path + ": changed since the server computed this edit",
-                    0,
-                    0};
+                        s.file.path +
+                            ": changed since the server computed this edit",
+                        0,
+                        0};
         }
     }
 
@@ -369,19 +376,19 @@ ApplyResult lsp_apply_workspace_edit(LspId server, const Json& edit) {
     for(Step& s : steps) {
         bool ok = true;
         switch(s.kind) {
-        case Step::Create: ok = do_create(s, err); break;
-        case Step::Rename: ok = do_rename(s, err); break;
-        case Step::Delete: ok = do_delete(s, err); break;
-        case Step::Edit:
-            s.file.buf = buffer_get(s.file.path);
-            if(!s.file.buf) {
-                err = "cannot open " + s.file.path;
-                ok = false;
-            } else {
-                ok = convert(s.file, utf16, err) &&
-                    apply_edits(s.file, res);
-            }
-            break;
+            case Step::Create: ok = do_create(s, err); break;
+            case Step::Rename: ok = do_rename(s, err); break;
+            case Step::Delete: ok = do_delete(s, err); break;
+            case Step::Edit:
+                s.file.buf = buffer_get(s.file.path);
+                if(!s.file.buf) {
+                    err = "cannot open " + s.file.path;
+                    ok = false;
+                } else {
+                    ok =
+                        convert(s.file, utf16, err) && apply_edits(s.file, res);
+                }
+                break;
         }
         if(!ok) {
             res.ok = false;

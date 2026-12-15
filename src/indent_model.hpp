@@ -102,7 +102,6 @@ class Model {
 public:
     void on_edit(const TextEdit& e);
     const LineState& state_at(Syntax& syn, const PieceTable& pt, size_t line);
-    size_t valid_lines() const { return _valid; }
     std::optional<int> indent_for(Syntax& syn, const PieceTable& pt,
                                   size_t line);
 

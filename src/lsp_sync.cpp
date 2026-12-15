@@ -16,6 +16,7 @@
  */
 
 #include "lsp_sync.hpp"
+#include <unistd.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -37,8 +38,10 @@
 #include "loop.hpp"
 #include "lsp_client.hpp"
 #include "lsp_config.hpp"
+#include "lsp_db.hpp"
 #include "lsp_edit.hpp"
-#include "lua_json.hpp"
+#include "lsp_install.hpp"
+#include "lsp_root.hpp"
 #include "options.hpp"
 #include "syntax.hpp"
 #include "theme.hpp"
@@ -72,6 +75,7 @@ struct SemStats {
     int rid = 0;      // the request in flight (0: none)
     int cancelled = 0, refreshes = 0;
     TimerId retry_timer = 0;
+    TimerId apply_timer = 0;
 };
 
 struct Doc {
@@ -96,6 +100,7 @@ Doc* find(const Buffer& b) {
 
 struct Server {
     std::string name;
+    std::string root;  // one server per (name, project root)
     LspId id = 0;
     bool dead = false;
     bool restart = false;
@@ -103,6 +108,11 @@ struct Server {
     std::vector<Buffer*> waiting;
 };
 std::deque<Server> g_servers;
+
+std::function<void()> g_state_hook;
+void state_changed() {
+    if(g_state_hook) g_state_hook();
+}
 
 Server* by_id(LspId id) {
     for(Server& s : g_servers)
@@ -119,7 +129,7 @@ bool is_waiting(const Buffer& b) {
 
 std::string full_text(const Buffer& b) {
     std::string t = b.pt.text();
-    if(b.eol && (b.pt.size() > 0 || !b.orig.empty())) t += '\n';
+    if(b.eol && (b.pt.size() > 0 || !b.pt.original().empty())) t += '\n';
     return t;
 }
 
@@ -141,38 +151,42 @@ std::optional<Style> token_style(std::string_view type) {
         }
     }
     static constexpr std::pair<std::string_view, std::string_view> k[] = {
-        {"namespace", "namespace"},
-        {"type", "type"},
-        {"class", "type"},
-        {"struct", "type"},
-        {"enum", "type"},
-        {"interface", "type"},
-        {"typeParameter", "type"},
-        {"concept", "type"},
-        {"parameter", "variable.parameter"},
-        {"property", "property"},
-        {"enumMember", "constant"},
-        {"function", "function"},
-        {"method", "method"},
-        {"macro", "define"},
-        {"decorator", "attribute"},
-        {"label", "label"},
-        {"typeAlias", "type"},
-        {"union", "type"},
-        {"trait", "type"},
-        {"generic", "type"},
-        {"builtinType", "type.builtin"},
-        {"selfKeyword", "variable.builtin"},
-        {"selfTypeKeyword", "type.builtin"},
-        {"lifetime", "label"},
-        {"derive", "attribute"},
-        {"deriveHelper", "attribute"},
-        {"builtinAttribute", "attribute"},
-        {"attribute", "attribute"},
-        {"escapeSequence", "string.escape"},
-        {"formatSpecifier", "string.escape"},
-        {"boolean", "boolean"},
-
+        {"namespace",        "namespace"         },
+        {"type",             "type"              },
+        {"class",            "type"              },
+        {"struct",           "type"              },
+        {"enum",             "type"              },
+        {"interface",        "type"              },
+        {"typeParameter",    "type"              },
+        {"concept",          "type"              },
+        {"parameter",        "variable.parameter"},
+        {"property",         "property"          },
+        {"enumMember",       "constant"          },
+        {"function",         "function"          },
+        {"method",           "method"            },
+        {"macro",            "define"            },
+        {"decorator",        "attribute"         },
+        {"label",            "label"             },
+        {"typeAlias",        "type"              },
+        {"union",            "type"              },
+        {"trait",            "type"              },
+        {"generic",          "type"              },
+        {"builtinType",      "type.builtin"      },
+        {"selfKeyword",      "variable.builtin"  },
+        {"selfTypeKeyword",  "type.builtin"      },
+        {"lifetime",         "label"             },
+        {"derive",           "attribute"         },
+        {"deriveHelper",     "attribute"         },
+        {"builtinAttribute", "attribute"         },
+        {"attribute",        "attribute"         },
+        {"escapeSequence",   "string.escape"     },
+        {"formatSpecifier",  "string.escape"     },
+        {"boolean",          "boolean"           },
+        {"keyword",          "keyword"           },
+        {"operator",         "operator"          },
+        {"string",           "string"            },
+        {"variable",         "variable"          },
+        {"comment",          "comment"           },
     };
     for(const auto& [name, cap] : k)
         if(name == type) return syntax_theme(cap);
@@ -259,8 +273,8 @@ std::optional<Style> mod_default(std::string_view type, std::string_view mod) {
     return std::nullopt;
 }
 
-std::optional<Style> token_style_mods(const Legend& lg, size_t ty,
-                                      uint64_t bits) {
+std::optional<Style>
+token_style_mods(const Legend& lg, size_t ty, uint64_t bits) {
     const uint64_t key = (uint64_t(ty) << 32) | (bits & 0xFFFFFFFF);
     if(const auto it = lg.combo.find(key); it != lg.combo.end())
         return it->second;
@@ -294,7 +308,8 @@ std::vector<int64_t> to_ints(const Json& data) {
 
 // textDocument/semanticTokens/full/delta: splice `edits` into `old`. Edit
 // offsets index the previous integer array; they must not overlap.
-bool apply_delta(const std::vector<int64_t>& old, const Json& edits,
+bool apply_delta(const std::vector<int64_t>& old,
+                 const Json& edits,
                  std::vector<int64_t>& out) {
     struct E {
         size_t start, del;
@@ -392,6 +407,10 @@ void retry_tokens(Buffer* b) {
 // Stop waiting for the request in flight (if any) and any scheduled retry.
 void cancel_tokens(Doc& d) {
     SemStats& st = d.sem;
+    if(st.apply_timer) {
+        loop_cancel(st.apply_timer);
+        st.apply_timer = 0;
+    }
     if(st.retry_timer) {
         loop_cancel(st.retry_timer);
         st.retry_timer = 0;
@@ -423,7 +442,9 @@ void request_tokens(Doc& d) {
     ++d.sem.sent;
     const bool use_delta = leg->delta && !d.sem.result_id.empty();
     const std::string base_id = use_delta ? d.sem.result_id : std::string{};
-    Json params = Json::obj({{"textDocument", Json::obj({{"uri", d.uri}})}});
+    Json params = Json::obj({
+        {"textDocument", Json::obj({{"uri", d.uri}})}
+    });
     if(use_delta) params.set("previousResultId", base_id);
     const auto t0 = std::chrono::steady_clock::now();
     const int rid = lsp_request(
@@ -493,8 +514,16 @@ void request_tokens(Doc& d) {
             st.got_ver = ver;
             st.retries = 0;
             ++st.ok;
-            if(const Legend* lg = legend_for(d->server))
-                apply_tokens(*d, *lg, st.data);
+            // clangd can answer from a stale preamble, then send a refresh
+            // right after. Wait, so the refresh can cancel this paint.
+            st.apply_timer = loop_after(150, [b, ver] {
+                Doc* d = find(*b);
+                if(!d) return;
+                d->sem.apply_timer = 0;
+                if(d->masked || d->version != ver || b->pt.lsp_dirty()) return;
+                if(const Legend* lg = legend_for(d->server))
+                    apply_tokens(*d, *lg, d->sem.data);
+            });
         });
     // 0 when the server was not running: the callback already ran
     if(Doc* cur = find(*b); cur && rid) cur->sem.rid = rid;
@@ -559,11 +588,12 @@ void ref_request(Buffer* b, uint64_t rev, size_t cur) {
     lsp_request(
         doc->server,
         "textDocument/documentHighlight",
-        Json::obj(
-            {{"textDocument", Json::obj({{"uri", doc->uri}})},
-             {"position",
-              Json::obj({{"line", b->pt.line_of(cur)},
-                         {"character", col_units(b->pt, cur, doc->utf16)}})}}),
+        Json::obj({
+            {"textDocument", Json::obj({{"uri", doc->uri}})               },
+            {"position",
+             Json::obj({{"line", b->pt.line_of(cur)},
+                        {"character", col_units(b->pt, cur, doc->utf16)}})}
+    }),
         [b, rev, cur, utf16 = doc->utf16](const Json& result,
                                           const Json& error) {
             // stale: the cursor or the text moved on, or the buffer changed
@@ -658,11 +688,12 @@ void flush(Doc& d) {
         lsp_notify(
             d.server,
             "textDocument/didChange",
-            Json::obj(
-                {{"textDocument",
-                  Json::obj({{"uri", d.uri}, {"version", ++d.version}})},
-                 {"contentChanges",
-                  Json::arr({Json::obj({{"text", full_text(*d.buf)}})})}}));
+            Json::obj({
+                {"textDocument",
+                 Json::obj({{"uri", d.uri}, {"version", ++d.version}})},
+                {"contentChanges",
+                 Json::arr({Json::obj({{"text", full_text(*d.buf)}})})}
+        }));
         request_tokens(d);
         return;
     }
@@ -673,13 +704,17 @@ void flush(Doc& d) {
         if(auto c = lsp_range_change(d.buf->pt, *e, d.utf16)) change = *c;
         else d.full_only = true;
     }
-    if(change.is_null()) change = Json::obj({{"text", full_text(*d.buf)}});
-    lsp_notify(
-        d.server,
-        "textDocument/didChange",
-        Json::obj({{"textDocument",
+    if(change.is_null())
+        change = Json::obj({
+            {"text", full_text(*d.buf)}
+        });
+    lsp_notify(d.server,
+               "textDocument/didChange",
+               Json::obj({
+                   {"textDocument",
                     Json::obj({{"uri", d.uri}, {"version", ++d.version}})},
-                   {"contentChanges", Json::arr({change})}}));
+                   {"contentChanges", Json::arr({change})                }
+    }));
     request_tokens(d);
 }
 
@@ -713,11 +748,13 @@ void open_doc(Server& s, Buffer& b, std::string_view lang) {
     d.full_only = !lsp_utf8_valid(text);
     lsp_notify(s.id,
                "textDocument/didOpen",
-               Json::obj({{"textDocument",
-                           Json::obj({{"uri", d.uri},
-                                      {"languageId", lang},
-                                      {"version", d.version},
-                                      {"text", text}})}}));
+               Json::obj({
+                   {"textDocument",
+                    Json::obj({{"uri", d.uri},
+                               {"languageId", lang},
+                               {"version", d.version},
+                               {"text", text}})}
+    }));
     if(d.sync) b.pt.lsp_track(true, d.utf16);
     g_docs.push_back(std::move(d));
     request_tokens(g_docs.back());
@@ -729,6 +766,7 @@ void on_ready(LspId id) {
     if(!s) return;
     for(Buffer* b : std::exchange(s->waiting, {}))
         open_doc(*s, *b, Syntax::detect(b->filename));
+    state_changed();
 }
 
 void on_exit(LspId id, std::string_view why) {
@@ -747,6 +785,7 @@ void on_exit(LspId id, std::string_view why) {
             detached.push_back(d.buf->id);
             if(d.timer) loop_cancel(d.timer);
             if(d.sem.retry_timer) loop_cancel(d.sem.retry_timer);
+            if(d.sem.apply_timer) loop_cancel(d.sem.apply_timer);
             d.buf->diags.clear();
             d.buf->decos.clear_ns(deco_ns("lsp.semantic"));
             d.buf->decos.clear_ns(deco_ns("lsp.refs"));
@@ -758,6 +797,7 @@ void on_exit(LspId id, std::string_view why) {
     if(s->restart) {
         editor_set_status_message("lsp {}: restarting", s->name);
         std::erase_if(g_servers, [id](const Server& x) { return x.id == id; });
+        state_changed();
         loop_after(0, [] {
             for(auto& b : E.buffers) lsp_sync_attach(*b);
         });
@@ -765,6 +805,7 @@ void on_exit(LspId id, std::string_view why) {
     }
     editor_set_status_message(
         "lsp {} exited: {}", s->name, why.substr(0, why.find('\n')));
+    state_changed();
 }
 
 void store_published(LspId id, const std::string& path, const Json& list) {
@@ -776,8 +817,8 @@ void store_published(LspId id, const std::string& path, const Json& list) {
                          static_cast<int>(s["line"].as_int()),
                          static_cast<int>(s["character"].as_int()),
                          lsp_encoding(id) != "utf-8",
-                         static_cast<int>(
-                             std::clamp<int64_t>(j["severity"].as_int(1), 1, 4)),
+                         static_cast<int>(std::clamp<int64_t>(
+                             j["severity"].as_int(1), 1, 4)),
                          std::string(j["message"].as_str()),
                          std::string(j["source"].as_str())});
         }
@@ -800,18 +841,9 @@ void on_diagnostics(LspId id, const Json& p) {
 }
 
 Json builtin_for(std::string_view name) {
-    static std::map<std::string, Json, std::less<>> cache;
-    if(const auto it = cache.find(name); it != cache.end()) return it->second;
-    const Json probe = lsp_resolve(name, Json::obj());
-    const std::string dir(probe["lspconfig"].as_str());
-    if(dir.empty()) return Json::obj();
-    std::string err;
-    auto j =
-        lua_load_config_file(dir + "/lsp/" + std::string(name) + ".lua", err);
-    if(!j)
-        editor_set_status_message(
-            "lsp {}: {}", name, err.substr(0, err.find('\n')));
-    return cache[std::string(name)] = j ? *j : Json::obj();
+    // the server database (:lsp refresh fetches it)
+    if(const Json& d = lsp_db_server(name); d.is_object()) return d;
+    return Json::obj();
 }
 
 bool has_filetype(const Json& cfg, std::string_view lang) {
@@ -822,20 +854,43 @@ bool has_filetype(const Json& cfg, std::string_view lang) {
     return false;
 }
 
-Server* ensure_server(const std::string& name, const Json& cfg) {
+Server* ensure_server(const std::string& name,
+                      const Json& cfg,
+                      const std::string& root) {
     for(Server& s : g_servers)
-        if(s.name == name) return &s;
+        if(s.name == name && s.root == root) return &s;
     const Json& cmd = cfg["cmd"];
     if(!cmd.is_array() || cmd.size() == 0) {
         editor_set_status_message(
-            "lsp {}: no cmd; set the lspconfig dir or pass cmd", name);
+            "lsp {}: not in the server database (:lsp refresh); or pass cmd",
+            name);
         return nullptr;
     }
     LspSpec spec;
     spec.name = name;
-    std::error_code ec;
-    spec.root = std::filesystem::current_path(ec).string();
-    for(const Json& a : cmd.items()) spec.cmd.emplace_back(a.as_str());
+    spec.root = root;
+    for(const Json& a : cmd.items()) {
+        std::string arg(a.as_str());
+        // the database can't know winter's pid (omnisharp's --hostPID)
+        if(const size_t at = arg.find("${pid}"); at != std::string::npos)
+            arg.replace(at, 6, std::to_string(getpid()));
+        spec.cmd.push_back(std::move(arg));
+    }
+    // a server winter installed wins over one on PATH; one that is nowhere gets
+    // a hint instead of a failed spawn
+    spec.cmd[0] = lsp_resolve_exe(spec.cmd[0]);
+    if(!lsp_exe_found(spec.cmd[0])) {
+        const std::string pkg = lsp_db_package_of(name);
+        if(pkg.empty())
+            editor_set_status_message(
+                "lsp {}: {} not found on PATH", name, spec.cmd[0]);
+        else
+            editor_set_status_message("lsp {}: {} not found: :lsp install {}",
+                                      name,
+                                      spec.cmd[0],
+                                      name);
+        return nullptr;
+    }
     spec.init_options = cfg["init_options"];
     spec.settings = cfg["settings"];
     spec.on_ready = on_ready;
@@ -851,7 +906,7 @@ Server* ensure_server(const std::string& name, const Json& cfg) {
         editor_set_status_message("lsp {}: failed to start", name);
         return nullptr;
     }
-    g_servers.push_back(Server{.name = name, .id = id});
+    g_servers.push_back(Server{.name = name, .root = root, .id = id});
     return &g_servers.back();
 }
 
@@ -861,10 +916,14 @@ void lsp_sync_attach(Buffer& b) {
     if(b.nofile || b.filename.empty() || find(b) || is_waiting(b)) return;
     const std::string_view lang = Syntax::detect(b.filename);
     if(lang.empty()) return;
+    static bool swept = false;
+    if(!std::exchange(swept, true)) lsp_auto_enable();
     for(const std::string& name : lsp_enabled_names()) {
         const Json cfg = lsp_resolve(name, builtin_for(name));
         if(!has_filetype(cfg, lang)) continue;
-        Server* s = ensure_server(name, cfg);
+        const std::optional<std::string> root = lsp_root_for(cfg, b.filename);
+        if(!root) continue;  // workspace_required and no root marker here
+        Server* s = ensure_server(name, cfg, *root);
         if(!s) continue;
         if(s->dead) return;
         if(lsp_ready(s->id)) open_doc(*s, b, lang);
@@ -888,30 +947,37 @@ std::string lsp_sync_server_start(std::string_view name) {
         if(s.name == name && !s.dead)
             return std::format("lsp {}: already running", name);
     std::erase_if(g_servers, [&](const Server& s) { return s.name == name; });
-    const Json cfg = lsp_resolve(name, builtin_for(name));
-    if(!ensure_server(std::string(name), cfg)) return {};
+    // a server starts for a buffer, in that buffer's project root
     for(auto& b : E.buffers) lsp_sync_attach(*b);
-    return std::format("lsp {}: starting", name);
+    for(const Server& s : g_servers)
+        if(s.name == name) return std::format("lsp {}: starting", name);
+    return std::format(
+        "lsp {}: no open buffer wants it (filetype, or no root marker found)",
+        name);
 }
 
 std::string lsp_sync_server_stop(std::string_view name) {
+    size_t n = 0;
     for(Server& s : g_servers)
         if(s.name == name && !s.dead) {
             s.restart = false;
             lsp_stop(s.id);
-            return std::format("lsp {}: stopping", name);
+            ++n;
         }
-    return std::format("lsp {}: not running", name);
+    if(!n) return std::format("lsp {}: not running", name);
+    return std::format("lsp {}: stopping", name);
 }
 
 std::string lsp_sync_server_restart(std::string_view name) {
+    size_t n = 0;
     for(Server& s : g_servers)
         if(s.name == name && !s.dead) {
             s.restart = true;
             lsp_stop(s.id);
-            return std::format("lsp {}: restarting", name);
+            ++n;
         }
-    return lsp_sync_server_start(name);
+    if(!n) return lsp_sync_server_start(name);
+    return std::format("lsp {}: restarting", name);
 }
 
 std::string lsp_sync_server_report() {
@@ -927,12 +993,43 @@ std::string lsp_sync_server_report() {
                          : lsp_ready(s.id) ? std::string("ready")
                                            : std::string("starting"),
                          s.restart ? "  [restart pending]" : "");
+        o += std::format("  root: {}\n", s.root);
         o += std::format(
             "  attached buffers: {} queued: {}\n", docs, s.waiting.size());
         if(!s.dead && !lsp_stderr(s.id).empty())
             o += std::format("  stderr tail:\n{}\n", lsp_stderr(s.id));
     }
     return o;
+}
+
+std::string lsp_sync_server_state(std::string_view name) {
+    std::string st;
+    for(const Server& s : g_servers) {
+        if(s.name != name) continue;
+        if(!s.dead) return lsp_ready(s.id) ? "ready" : "starting";
+        st = "dead: " + s.why;
+    }
+    return st;
+}
+
+std::string lsp_sync_server_log(std::string_view name) {
+    std::string o;
+    for(const Server& s : g_servers) {
+        if(s.name != name) continue;
+        o += std::format("\nserver (id {}): {}\n  root: {}\n",
+                         s.id,
+                         s.dead            ? "dead: " + s.why
+                         : lsp_ready(s.id) ? std::string("ready")
+                                           : std::string("starting"),
+                         s.root);
+        if(!lsp_stderr(s.id).empty())
+            o += std::format("  stderr tail:\n{}\n", lsp_stderr(s.id));
+    }
+    return o;
+}
+
+void lsp_sync_on_state(std::function<void()> fn) {
+    g_state_hook = std::move(fn);
 }
 
 void lsp_sync_tick() {
@@ -947,10 +1044,6 @@ void lsp_sync_tick() {
             });
 }
 
-void lsp_sync_flush(Buffer& b) {
-    if(Doc* d = find(b)) flush(*d);
-}
-
 void lsp_sync_detach(Buffer& b) {
     for(Server& s : g_servers) std::erase(s.waiting, &b);
     Doc* d = find(b);
@@ -962,7 +1055,9 @@ void lsp_sync_detach(Buffer& b) {
     b.pt.lsp_track(false);
     lsp_notify(d->server,
                "textDocument/didClose",
-               Json::obj({{"textDocument", Json::obj({{"uri", d->uri}})}}));
+               Json::obj({
+                   {"textDocument", Json::obj({{"uri", d->uri}})}
+    }));
     b.diags.clear();
     b.decos.clear_ns(deco_ns("lsp.semantic"));
     b.decos.clear_ns(deco_ns("lsp.refs"));
@@ -988,7 +1083,9 @@ void lsp_sync_saved(Buffer& b) {
     flush(*d);
     const Json& save = lsp_capabilities(d->server)["textDocumentSync"]["save"];
     if(save.is_null() || (save.is_bool() && !save.as_bool())) return;
-    Json p = Json::obj({{"textDocument", Json::obj({{"uri", d->uri}})}});
+    Json p = Json::obj({
+        {"textDocument", Json::obj({{"uri", d->uri}})}
+    });
     if(save["includeText"].as_bool()) p.set("text", full_text(b));
     lsp_notify(d->server, "textDocument/didSave", std::move(p));
 }
@@ -1001,8 +1098,8 @@ std::optional<LspDoc> lsp_sync_doc(Buffer& b, bool flush_pending) {
     return LspDoc{d->server, d->uri, d->utf16, sv ? sv->name : std::string{}};
 }
 
-std::optional<LspDoc> lsp_sync_mask(
-    Buffer& b, const std::vector<std::pair<size_t, size_t>>& ranges) {
+std::optional<LspDoc>
+lsp_sync_mask(Buffer& b, const std::vector<std::pair<size_t, size_t>>& ranges) {
     Doc* d = find(b);
     if(!d || !lsp_ready(d->server)) return std::nullopt;
     flush(*d);  // real edits first; this also lifts an earlier mask
@@ -1019,11 +1116,12 @@ std::optional<LspDoc> lsp_sync_mask(
             lsp_notify(
                 d->server,
                 "textDocument/didChange",
-                Json::obj(
-                    {{"textDocument",
-                      Json::obj({{"uri", d->uri}, {"version", ++d->version}})},
-                     {"contentChanges",
-                      Json::arr({Json::obj({{"text", text}})})}}));
+                Json::obj({
+                    {"textDocument",
+                     Json::obj({{"uri", d->uri}, {"version", ++d->version}})},
+                    {"contentChanges",
+                     Json::arr({Json::obj({{"text", text}})})               }
+            }));
             d->masked = true;
         }
     }
@@ -1074,14 +1172,13 @@ std::string lsp_sync_semantic_report(Buffer& b) {
     o += std::format("doc version           : {} (unsent edits: {})\n",
                      d->version,
                      b.pt.lsp_dirty() ? "yes" : "no");
-    o += std::format(
-        "requests              : sent {}  ok {}  "
-        "stale-dropped {}  null {}  error {}\n",
-        st.sent,
-        st.ok,
-        st.stale,
-        st.empty,
-        st.err);
+    o += std::format("requests              : sent {}  ok {}  "
+                     "stale-dropped {}  null {}  error {}\n",
+                     st.sent,
+                     st.ok,
+                     st.stale,
+                     st.empty,
+                     st.err);
     o += std::format("last request/reply    : v{} -> v{} in {:.0f} ms\n",
                      st.req_ver,
                      st.got_ver,
@@ -1097,13 +1194,12 @@ std::string lsp_sync_semantic_report(Buffer& b) {
 
     if(!st.last_err.empty())
         o += std::format("last error            : {}\n", st.last_err);
-    o += std::format(
-        "tokens (v{})           : {} from server, {} painted, "
-        "{} unmapped (left to tree-sitter)\n",
-        st.got_ver,
-        st.raw,
-        st.applied,
-        st.unmapped);
+    o += std::format("tokens (v{})           : {} from server, {} painted, "
+                     "{} unmapped (left to tree-sitter)\n",
+                     st.got_ver,
+                     st.raw,
+                     st.applied,
+                     st.unmapped);
 
     if(&b == &E.buf() && !st.toks.empty()) {
         const size_t cur = cursor_offset();

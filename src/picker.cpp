@@ -15,9 +15,9 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "window_ed.hpp"
-#include "render.hpp"
 #include "picker.hpp"
+#include "render.hpp"
+#include "window_ed.hpp"
 
 #include <unistd.h>
 
@@ -28,19 +28,21 @@
 #include <filesystem>
 #include <format>
 #include <memory>
+#include <numeric>
 #include <optional>
 
 #include "buflist.hpp"
+#include "columns.hpp"
 #include "command.hpp"
 #include "core.hpp"
 #include "diag.hpp"
-#include "jumplist.hpp"
-#include "fold_buf.hpp"
 #include "editor.hpp"
+#include "fold_buf.hpp"
 #include "fuzzy.hpp"
 #include "glyphs.hpp"
 #include "inputbox.hpp"
 #include "job.hpp"
+#include "jumplist.hpp"
 #include "keys.hpp"
 #include "loop.hpp"
 #include "menu.hpp"
@@ -49,8 +51,10 @@
 #include "piece.hpp"
 #include "preview.hpp"
 #include "state.hpp"
+#include "strutil.hpp"
 #include "theme.hpp"
 #include "tree.hpp"
+#include "utf8.hpp"
 
 namespace {
 
@@ -71,12 +75,19 @@ struct Picker {
     int want_line = 0, want_col = 0;
     int prev_w = 0, prev_h = 0;
     TimerId pv_timer = 0;
+    std::string pv_key, pv_text;  // on_preview cache
+    std::string hint, count;
+    bool pv_valid = false;
     bool open = false;
     unsigned serial = 0;
 } P;
 
 MenuItem make_item(const PickItem& it, size_t id, std::vector<size_t> hl = {}) {
-    MenuItem m{.label = it.text, .detail = it.detail, .hl = std::move(hl), .id = id};
+    MenuItem m{
+        .label = it.text, .detail = it.detail, .hl = std::move(hl), .id = id};
+    m.icon = it.icon;
+    m.icon_fg = it.icon_fg;
+    if(it.dim) m.dim_to = it.text.size();
     if(!P.spec.paths) return m;
     const size_t slash = it.text.rfind('/');
     m.dim_to = slash == std::string::npos ? 0 : slash + 1;
@@ -91,9 +102,10 @@ MenuItem make_item(const PickItem& it, size_t id, std::vector<size_t> hl = {}) {
 // Hands the rows to the menu and puts "shown/total" in its bottom border.
 void show(std::vector<MenuItem> out, size_t matched) {
     const size_t n = P.items.size();
-    if(n == 0) P.menu.set_footer("");
-    else if(P.spec.fuzzy) P.menu.set_footer(std::format("{}/{}", matched, n));
-    else P.menu.set_footer(std::format("{}", n));
+    if(n == 0) P.count.clear();
+    else if(P.spec.fuzzy) P.count = std::format("{}/{}", matched, n);
+    else P.count = std::format("{}", n);
+    P.menu.set_footer(P.hint.empty() ? P.count : P.hint + "  " + P.count);
     P.menu.set_items(std::move(out));
 }
 
@@ -104,9 +116,50 @@ void refilter() {
     const size_t cap = static_cast<size_t>(std::max(1, P.spec.max_results));
     std::vector<MenuItem> out;
 
+    if(P.spec.fuzzy && P.spec.paths && !P.spec.recency && q.empty()) {
+        // shortest paths first, so the list is useful before typing
+        std::vector<uint32_t> order(n);
+        std::iota(order.begin(), order.end(), 0u);
+        const size_t top = std::min(n, cap);
+        std::partial_sort(order.begin(),
+                          order.begin() + static_cast<std::ptrdiff_t>(top),
+                          order.end(),
+                          [](uint32_t a, uint32_t b) {
+                              const std::string& ta = P.items[a].text;
+                              const std::string& tb = P.items[b].text;
+                              return ta.size() != tb.size()
+                                         ? ta.size() < tb.size()
+                                         : ta < tb;
+                          });
+        for(size_t k = 0; k < top; ++k)
+            out.push_back(make_item(P.items[order[k]], order[k]));
+        P.cand.clear();
+        P.cand_all = true;
+        P.last_query = q;
+        P.seen = n;
+        show(std::move(out), n);
+        return;
+    }
+
     if(!P.spec.fuzzy || q.empty()) {
-        for(size_t i = 0; i < std::min(n, cap); ++i)
-            out.push_back(make_item(P.items[i], i));
+        std::string group;
+        for(size_t i = 0; i < std::min(n, cap); ++i) {
+            const PickItem& it = P.items[i];
+            if(!it.group.empty() && it.group != group) {
+                group = it.group;
+                size_t cnt = 0;
+                for(size_t k = i; k < n && P.items[k].group == group; ++k)
+                    ++cnt;
+                if(!out.empty())
+                    out.push_back(
+                        {.disabled = true, .id = SIZE_MAX, .header = true});
+                out.push_back({.label = std::format("{} ({})", group, cnt),
+                               .disabled = true,
+                               .id = SIZE_MAX,
+                               .header = true});
+            }
+            out.push_back(make_item(it, i));
+        }
         P.cand.clear();
         P.cand_all = true;
         P.last_query = q;
@@ -121,8 +174,15 @@ void refilter() {
     };
     std::vector<Hit> hits;
     fuzzy::Match m;
+    const bool paths = P.spec.paths, rec = P.spec.recency;
     const auto test = [&](uint32_t i) {
-        if(fuzzy::match(P.items[i].text, q, m)) hits.push_back({m.score, i});
+        const std::string& t = P.items[i].text;
+        if(!(paths ? fuzzy::path_match(t, q, m) : fuzzy::match(t, q, m)))
+            return;
+        // recency pickers arrive newest-first: a decaying bonus (max one
+        // consecutive char) so quality dominates and recency breaks near-ties
+        const int bonus = rec ? std::max(0, 40 - static_cast<int>(i)) * 25 : 0;
+        hits.push_back({m.score + bonus, i});
     };
     if(!P.cand_all && q.starts_with(P.last_query)) {
         for(const uint32_t i : P.cand) test(i);
@@ -140,15 +200,19 @@ void refilter() {
     std::partial_sort(hits.begin(),
                       hits.begin() + static_cast<std::ptrdiff_t>(top),
                       hits.end(),
-                      [](const Hit& a, const Hit& b) {
+                      [paths, rec](const Hit& a, const Hit& b) {
                           if(a.score != b.score) return a.score > b.score;
-                          const size_t la = P.items[a.idx].text.size();
-                          const size_t lb = P.items[b.idx].text.size();
-                          return la != lb ? la < lb : a.idx < b.idx;
+                          if(rec) return a.idx < b.idx;
+                          const std::string& ta = P.items[a.idx].text;
+                          const std::string& tb = P.items[b.idx].text;
+                          if(ta.size() != tb.size())
+                              return ta.size() < tb.size();
+                          return paths ? ta < tb : a.idx < b.idx;
                       });
     for(size_t k = 0; k < top; ++k) {
         const PickItem& it = P.items[hits[k].idx];
-        fuzzy::match(it.text, q, m);
+        if(paths) fuzzy::path_match(it.text, q, m);
+        else fuzzy::match(it.text, q, m);
         out.push_back(make_item(it, hits[k].idx, m.pos));
     }
     show(std::move(out), hits.size());
@@ -172,6 +236,7 @@ void cancel_timers() {
 void teardown() {
     if(!P.open) return;
     P.open = false;
+    P.hint.clear();
     cancel_timers();
     P.menu.close();
     if(P.prev) overlay_close(std::exchange(P.prev, 0));
@@ -211,8 +276,77 @@ void on_submit(std::string) {
 
 void on_cancel() { teardown(); }
 
+// Pane for specs with on_preview: wrapped plain text, cached per item.
+void text_preview_paint(OverlayId id) {
+    overlay_clear(id);
+    const MenuItem* sel = P.menu.selected();
+    if(!sel || sel->id >= P.items.size()) {
+        overlay_set_title(id, std::string());
+        return;
+    }
+    const PickItem& it = P.items[sel->id];
+    overlay_set_title(id, it.text);
+    if(!P.pv_valid || P.pv_key != it.text) {
+        P.pv_key = it.text;
+        P.pv_text = P.spec.on_preview(it);
+        P.pv_valid = true;
+    }
+    const int cols = P.prev_w - 4, rows = P.prev_h - 2;  // frame + 1 pad
+    if(cols < 8 || rows < 1) return;
+    const std::string& t = P.pv_text;
+    const Style key_st = theme_ui("ui.menu.detail", Style{.fg = 0x6c7086});
+    const Style head_st =
+        theme_ui("ui.menu.header", Style{.fg = 0xb4befe, .attrs = ATTR_BOLD});
+    int y = 1;
+    size_t pos = 0;
+    while(pos <= t.size() && y <= rows) {
+        const size_t nl = t.find('\n', pos);
+        std::string ln =
+            t.substr(pos, (nl == std::string::npos ? t.size() : nl) - pos);
+        pos = nl == std::string::npos ? t.size() + 1 : nl + 1;
+        const bool heading = ln.starts_with("# ");
+        if(heading) ln.erase(0, 2);
+        // "  key:   value" lines are hung under their key when wrapped
+        const size_t lead = ln.find_first_not_of(' ');
+        const size_t colon = ln.find(": ");
+        int hang = 0;
+        if(lead != std::string::npos && colon != std::string::npos) {
+            const size_t v = ln.find_first_not_of(' ', colon + 1);
+            if(v != std::string::npos && static_cast<int>(v) < cols / 2)
+                hang = static_cast<int>(v);
+        }
+        size_t i = 0;
+        bool first = true;
+        do {
+            std::string seg;
+            int w = first ? 0 : hang;
+            const int start = w;
+            while(i < ln.size() && y <= rows) {
+                const Decoded d = utf8_decode(ln, i);
+                const int cw = cell_width(d.cp, w);
+                if(w + cw > cols) break;
+                seg.append(ln, i, d.len);
+                w += cw;
+                i += d.len;
+            }
+            if(!seg.empty()) {
+                overlay_put(id, 2 + start, y, seg, heading ? head_st : Style{});
+                if(first && !heading && hang > 0) {
+                    const size_t kc = seg.find(": ");
+                    if(kc != std::string::npos)
+                        overlay_put(id, 2, y, seg.substr(0, kc + 1), key_st);
+                }
+            }
+            ++y;
+            first = false;
+        } while(i < ln.size() && y <= rows);
+    }
+}
+
 void preview_paint(OverlayId id) {
-    if(!P.open || !P.pv) return;
+    if(!P.open) return;
+    if(P.spec.on_preview) return text_preview_paint(id);
+    if(!P.pv) return;
     const MenuItem* sel = P.menu.selected();
     if(sel && sel->id < P.items.size()) {
         const PickItem& it = P.items[sel->id];
@@ -237,27 +371,34 @@ void preview_paint(OverlayId id) {
         });
     }
     overlay_set_title(
-        id, P.want_path.empty()
-                ? std::string()
-                : std::filesystem::path(P.want_path).filename().string());
+        id,
+        P.want_path.empty()
+            ? std::string()
+            : std::filesystem::path(P.want_path).filename().string());
     P.pv->paint(id, P.prev_w, P.prev_h, P.want_path, P.want_line, P.want_col);
 }
 
 bool on_key(int c) {
+    if(P.spec.on_key) {
+        std::optional<PickItem> sel;
+        if(const MenuItem* m = P.menu.selected(); m && m->id < P.items.size())
+            sel = P.items[m->id];
+        if(P.spec.on_key(c, sel ? &*sel : nullptr)) return true;
+    }
     switch(c) {
-    case ARROW_DOWN:
-    case CTRL_KEY('n'):
-    case CTRL_KEY('j'): P.menu.move(+1); return true;
-    case ARROW_UP:
-    case CTRL_KEY('p'):
-    case CTRL_KEY('k'): P.menu.move(-1); return true;
-    case PAGE_DOWN:
-        for(int i = 0; i < 8; ++i) P.menu.move(+1);
-        return true;
-    case PAGE_UP:
-        for(int i = 0; i < 8; ++i) P.menu.move(-1);
-        return true;
-    default: return false;
+        case ARROW_DOWN:
+        case CTRL_KEY('n'):
+        case CTRL_KEY('j'): P.menu.move(+1); return true;
+        case ARROW_UP:
+        case CTRL_KEY('p'):
+        case CTRL_KEY('k'): P.menu.move(-1); return true;
+        case PAGE_DOWN:
+            for(int i = 0; i < 8; ++i) P.menu.move(+1);
+            return true;
+        case PAGE_UP:
+            for(int i = 0; i < 8; ++i) P.menu.move(-1);
+            return true;
+        default: return false;
     }
 }
 
@@ -270,11 +411,14 @@ void open_at(const std::string& path, int line, int col) {
        !std::filesystem::equivalent(E.buf().filename, path, ec) || ec)
         return;
     const PieceTable& pt = E.buf().pt;
-    const size_t l = std::min(static_cast<size_t>(line - 1), pt.line_count() - 1);
+    const size_t l =
+        std::min(static_cast<size_t>(line - 1), pt.line_count() - 1);
     const size_t ls = pt.line_start(l), le = pt.line_end(l);
-    size_t off = ls + std::min(static_cast<size_t>(std::max(col, 1) - 1), le - ls);
+    size_t off =
+        ls + std::min(static_cast<size_t>(std::max(col, 1) - 1), le - ls);
     if(off >= le && le > ls) off = le - 1;
-    while(off > ls && (static_cast<unsigned char>(pt.text(off, 1)[0]) & 0xC0) == 0x80)
+    while(off > ls &&
+          (static_cast<unsigned char>(pt.text(off, 1)[0]) & 0xC0) == 0x80)
         --off;
     set_cursor_offset(off);
     fold_reveal(kFoldJump);
@@ -307,15 +451,7 @@ JobId g_files_job = 0;
 JobId g_grep_job = 0;
 unsigned g_grep_gen = 0;
 
-std::string shell_quote(std::string_view s) {
-    std::string out = "'";
-    for(const char ch : s) {
-        if(ch == '\'') out += "'\\''";
-        else out += ch;
-    }
-    out += '\'';
-    return out;
-}
+std::string shell_quote(std::string_view s) { return strutil::sh_quote(s); }
 
 void grep_stop() {
     ++g_grep_gen;
@@ -331,7 +467,8 @@ std::optional<PickItem> parse_grep_line(std::string_view ln, bool has_col) {
     if(path.starts_with("./")) path.remove_prefix(2);
 
     const auto num = [&rest](int& out) {
-        const auto [p, ec] = std::from_chars(rest.data(), rest.data() + rest.size(), out);
+        const auto [p, ec] =
+            std::from_chars(rest.data(), rest.data() + rest.size(), out);
         if(ec != std::errc{} || p == rest.data() + rest.size() || *p != ':')
             return false;
         rest.remove_prefix(static_cast<size_t>(p - rest.data()) + 1);
@@ -363,13 +500,13 @@ std::optional<PickItem> parse_grep_line(std::string_view ln, bool has_col) {
 std::string grep_cmd(std::string_view q, bool rg) {
     if(rg)
         return "rg --column --line-number --no-heading --color=never "
-    "--smart-case --null --hidden --glob '!.git' "
-    "--max-columns=300 --max-columns-preview -e " +
-        shell_quote(q) + " -- .";
-        const bool upper = std::ranges::any_of(
-            q, [](char ch) { return ch >= 'A' && ch <= 'Z'; });
-        return std::string("grep -rnIZE ") + (upper ? "" : "-i ") +
-            "--exclude-dir=.git -e " + shell_quote(q) + " .";
+               "--smart-case --null --hidden --glob '!.git' "
+               "--max-columns=300 --max-columns-preview -e " +
+               shell_quote(q) + " -- .";
+    const bool upper =
+        std::ranges::any_of(q, [](char ch) { return ch >= 'A' && ch <= 'Z'; });
+    return std::string("grep -rnIZE ") + (upper ? "" : "-i ") +
+           "--exclude-dir=.git -e " + shell_quote(q) + " .";
 }
 
 void grep_search(std::string_view q) {
@@ -385,34 +522,124 @@ void grep_search(std::string_view q) {
     auto carry = std::make_shared<std::string>();
     g_grep_job = job_start(
         {.cmd = grep_cmd(q, rg),
-            .keep_out = false,
-                .split_err = true,
-                .on_data =
-                [=](std::string_view chunk) {
-                    if(gen != g_grep_gen || serial != picker_serial()) return;
-                    carry->append(chunk);
-                    std::vector<PickItem> batch;
-                    size_t from = 0, nl;
-                    while((nl = carry->find('\n', from)) != std::string::npos) {
-                        if(auto it = parse_grep_line(
-                            std::string_view(*carry).substr(from, nl - from), rg))
-                            batch.push_back(std::move(*it));
-                        from = nl + 1;
-                    }
-                    carry->erase(0, from);
-                    if(batch.empty()) return;
-                    if(*fresh) {
-                        *fresh = false;
-                        picker_reset();
-                    }
-                    if(!picker_add(std::move(batch))) grep_stop();
-                },
-                .on_err = [](std::string_view) {},
-                .on_exit =
-                [=](JobResult) {
-                    if(gen != g_grep_gen || serial != picker_serial()) return;
-                    if(*fresh) picker_reset();
-                }});
+         .keep_out = false,
+         .split_err = true,
+         .on_data =
+             [=](std::string_view chunk) {
+                 if(gen != g_grep_gen || serial != picker_serial()) return;
+                 carry->append(chunk);
+                 std::vector<PickItem> batch;
+                 size_t from = 0, nl;
+                 while((nl = carry->find('\n', from)) != std::string::npos) {
+                     if(auto it = parse_grep_line(
+                            std::string_view(*carry).substr(from, nl - from),
+                            rg))
+                         batch.push_back(std::move(*it));
+                     from = nl + 1;
+                 }
+                 carry->erase(0, from);
+                 if(batch.empty()) return;
+                 if(*fresh) {
+                     *fresh = false;
+                     picker_reset();
+                 }
+                 if(!picker_add(std::move(batch))) grep_stop();
+             },
+         .on_err = [](std::string_view) {},
+         .on_exit =
+             [=](JobResult) {
+                 if(gen != g_grep_gen || serial != picker_serial()) return;
+                 if(*fresh) picker_reset();
+             }});
+}
+
+// Where everything goes for the current terminal size.
+struct Geo {
+    int total, w, x, y, list_rows, h;  // h: input + list, the preview's height
+    bool with_pv;
+};
+
+Geo geo() {
+    Geo g{};
+    const int screen_w = editor_screen_cols();
+    g.with_pv = P.spec.preview && screen_w >= 110;
+    // With a preview the list takes the left ~45%, the preview the rest.
+    g.total = g.with_pv ? std::clamp(screen_w - 8, 100, 200)
+                        : std::clamp(screen_w - 8, std::min(40, screen_w), 110);
+    g.w = g.with_pv ? std::max(44, g.total * 9 / 20) : g.total;
+    g.w = std::min(g.w, std::max(screen_w, 1));
+    g.x = std::max(0, (screen_w - g.total) / 2);
+    // input (3 rows) + framed list, sharing one border row; shrinks with the
+    // terminal instead of running off the bottom
+    const int avail = win_area_rows();
+    g.list_rows = std::clamp(avail - 6, 3, 24);
+    g.h = g.list_rows + 4;
+    g.y = std::max(0, (avail - g.h) / 3);
+    return g;
+}
+
+MenuSpec menu_spec(const Geo& g) {
+    return {.at = OverlaySpec::At::Screen,
+            .x = g.x,
+            .y = g.y + 2,  // top border hides under the input's divider
+            .framed = true,
+            .max_rows = g.list_rows,
+            .min_w = g.w - 2,
+            .max_w = g.w,
+            .fixed = true,
+            .border_style =
+                theme_ui("ui.picker.border", Style{.fg = 0xb4befe})};
+}
+
+void open_preview(const Geo& g) {
+    const unsigned serial = P.serial;
+    P.pv = std::make_unique<FilePreview>();
+    OverlaySpec o;
+    o.at = OverlaySpec::At::Screen;
+    o.x = g.x + g.w;
+    o.y = g.y;
+    o.w = g.total - g.w;
+    o.h = g.h;
+    o.z = 59;
+    o.framed = true;
+    o.dismiss_on_move = false;
+    o.esc_closes = false;
+    o.on_paint = preview_paint;
+    o.on_close = [serial] {
+        if(serial == P.serial) P.prev = 0;  // closed behind our back
+    };
+    P.prev = overlay_open(std::move(o));
+}
+
+// Terminal resized: overlays are placed in absolute cells, so move and resize
+// all of them, and add or drop the preview where the width now allows.
+void relayout() {
+    if(!P.open) return;
+    const Geo g = geo();
+    P.prev_w = g.total - g.w;
+    P.prev_h = g.h;
+    if(g.with_pv && !P.prev) {
+        open_preview(g);
+    } else if(!g.with_pv && P.prev) {
+        overlay_close(std::exchange(P.prev, 0));
+        P.pv.reset();
+        P.want_path.clear();
+    } else if(P.prev) {
+        overlay_edit(P.prev, [&](OverlaySpec& s) {
+            s.x = g.x + g.w;
+            s.y = g.y;
+            s.w = P.prev_w;
+            s.h = P.prev_h;
+        });
+    }
+    if(P.input)
+        overlay_edit(P.input, [&](OverlaySpec& s) {
+            s.x = g.x;
+            s.y = g.y;
+            s.w = g.w;
+        });
+    P.menu.close();  // fixed menus are sized at open: close + open
+    P.menu.open(menu_spec(g));
 }
 
 }  // namespace
@@ -422,6 +649,7 @@ void picker_open(PickerSpec spec) {
     P.spec = std::move(spec);
     P.open = true;
     ++P.serial;
+    P.pv_valid = false;
     P.items.clear();
     P.cand.clear();
     P.cand_all = true;
@@ -429,69 +657,36 @@ void picker_open(PickerSpec spec) {
     P.query = P.spec.query;
     P.last_query.clear();
 
-    const int screen_w = editor_screen_cols();
-    const bool with_pv = P.spec.preview && screen_w >= 110;
-    // With a preview the list takes the left ~45%, the preview the rest.
-    const int total = with_pv ? std::clamp(screen_w - 8, 100, 200)
-        : std::clamp(screen_w - 8, std::min(40, screen_w), 110);
-        const int w = with_pv ? std::max(44, total * 9 / 20) : total;
-        const int x = std::max(0, (screen_w - total) / 2);
-        // 3 input rows + 14 list rows, minus the one border row they share
-        const int y = std::max(0, (win_area_rows() - 16) / 3);
-
-        if(with_pv) {
-            const unsigned serial = P.serial;
-            P.pv = std::make_unique<FilePreview>();
-            P.prev_w = total - w;
-            P.prev_h = 16;
-            OverlaySpec o;
-            o.at = OverlaySpec::At::Screen;
-            o.x = x + w;
-            o.y = y;
-            o.w = P.prev_w;
-            o.h = P.prev_h;
-            o.z = 59;
-            o.framed = true;
-            o.dismiss_on_move = false;
-            o.esc_closes = false;
-            o.on_paint = preview_paint;
-            o.on_close = [serial] {
-                if(serial == P.serial) P.prev = 0;  // closed behind our back
-            };
-            P.prev = overlay_open(std::move(o));
-        }
+    const Geo g = geo();
+    P.prev_w = g.total - g.w;
+    P.prev_h = g.h;
+    if(g.with_pv) open_preview(g);
 
     P.menu.set_items({});  // nothing left over from the last picker
-    const Style frame = theme_ui("ui.picker.border", Style{.fg = 0xb4befe});
-    P.menu.open({.at = OverlaySpec::At::Screen,
-        .x = x,
-            .y = y + 2,  // top border hides under the input's divider
-            .framed = true,
-            .max_rows = 12,
-            .min_w = w - 2,
-            .max_w = w,
-            .fixed = true,
-            .border_style = frame});
+    P.menu.open(menu_spec(g));
     // "Files> " -> title "Files"; the input line itself gets a glyph prompt
     std::string title = P.spec.prompt;
     while(!title.empty() &&
           (title.back() == '>' || title.back() == ' ' || title.back() == ':'))
         title.pop_back();
-    P.input = input_open({.prompt = opts.nerdicons ? "\uf002 " : "> ",
-        .initial = P.query,
-        .w = w,
-            .at = OverlaySpec::At::Screen,
-            .x = x,
-            .y = y,
-            .prompt_style = theme_ui("ui.picker.prompt",
-                                     Style{.fg = 0xb4befe, .attrs = ATTR_BOLD}),
-            .on_change = on_change,
-            .on_submit = on_submit,
-            .on_cancel = on_cancel,
-            .on_key = on_key,
-            .border_style = frame,
-            .title = std::move(title),
-            .join_below = true});
+    const Style frame = theme_ui("ui.picker.border", Style{.fg = 0xb4befe});
+    P.input = input_open(
+        {.prompt = opts.nerdicons ? "\uf002 " : "> ",
+         .initial = P.query,
+         .w = g.w,
+         .at = OverlaySpec::At::Screen,
+         .x = g.x,
+         .y = g.y,
+         .prompt_style = theme_ui("ui.picker.prompt",
+                                  Style{.fg = 0xb4befe, .attrs = ATTR_BOLD}),
+         .on_change = on_change,
+         .on_submit = on_submit,
+         .on_cancel = on_cancel,
+         .on_key = on_key,
+         .border_style = frame,
+         .title = std::move(title),
+         .join_below = true});
+    overlay_edit(P.input, [](OverlaySpec& s) { s.on_resize = relayout; });
 }
 
 void picker_close() {
@@ -524,6 +719,46 @@ void picker_reset() {
     schedule_refilter(0);
 }
 
+void picker_set_title(std::string title) {
+    if(P.open && P.input) overlay_set_title(P.input, std::move(title));
+}
+
+std::optional<PickItem> picker_selected() {
+    if(!P.open) return std::nullopt;
+    if(const MenuItem* m = P.menu.selected(); m && m->id < P.items.size())
+        return P.items[m->id];
+    return std::nullopt;
+}
+
+void picker_set_hint(std::string hint) {
+    if(!P.open) return;
+    P.hint = std::move(hint);
+    P.menu.set_footer(P.hint.empty() ? P.count : P.hint + "  " + P.count);
+}
+
+void picker_set_items(std::vector<PickItem> items) {
+    if(!P.open) return;
+    std::string keep;
+    if(const MenuItem* s = P.menu.selected(); s && s->id < P.items.size())
+        keep = P.items[s->id].text;
+    P.items = std::move(items);
+    P.pv_valid = false;
+    P.cand.clear();
+    P.cand_all = true;
+    P.seen = 0;
+    P.last_query.clear();
+    if(P.timer) loop_cancel(P.timer);
+    refilter();
+    if(keep.empty()) return;
+    for(size_t i = 0; i < P.menu.size(); ++i) {
+        const size_t id = P.menu.at(i).id;
+        if(id < P.items.size() && P.items[id].text == keep) {
+            P.menu.select(i);
+            break;
+        }
+    }
+}
+
 void picker_files() {
     PickerSpec s;
     s.prompt = "Files> ";
@@ -541,26 +776,28 @@ void picker_files() {
     auto carry = std::make_shared<std::string>();
     g_files_job = job_start(
         {.cmd = files_cmd(),
-            .keep_out = false,
-                .on_data =
-                [carry, serial](std::string_view chunk) {
-                    if(serial != picker_serial()) return;
-                    carry->append(chunk);
-                    std::vector<PickItem> batch;
-                    size_t from = 0, nl;
-                    while((nl = carry->find('\n', from)) != std::string::npos) {
-                        if(nl > from) batch.push_back({.text = carry->substr(from, nl - from)});
-                        from = nl + 1;
-                    }
-                    carry->erase(0, from);
-                    if(!batch.empty()) picker_add(std::move(batch));
-                },
-                .on_exit =
-                [carry, serial](JobResult) {
-                    if(serial != picker_serial()) return;
-                    if(!carry->empty()) picker_add({{.text = *carry}});
-                    carry->clear();
-                }});
+         .keep_out = false,
+         .on_data =
+             [carry, serial](std::string_view chunk) {
+                 if(serial != picker_serial()) return;
+                 carry->append(chunk);
+                 std::vector<PickItem> batch;
+                 size_t from = 0, nl;
+                 while((nl = carry->find('\n', from)) != std::string::npos) {
+                     if(nl > from)
+                         batch.push_back(
+                             {.text = carry->substr(from, nl - from)});
+                     from = nl + 1;
+                 }
+                 carry->erase(0, from);
+                 if(!batch.empty()) picker_add(std::move(batch));
+             },
+         .on_exit =
+             [carry, serial](JobResult) {
+                 if(serial != picker_serial()) return;
+                 if(!carry->empty()) picker_add({{.text = *carry}});
+                 carry->clear();
+             }});
 }
 
 void picker_grep() {
@@ -581,15 +818,17 @@ void picker_recent() {
     s.fuzzy = true;
     s.preview = true;
     s.paths = true;
+    s.recency = true;
     s.max_results = 200;
     s.on_accept = [](const PickItem& it) { open_at(it.text, 0, 0); };
     picker_open(std::move(s));
     // skip the file you are in, so <space>fr + Enter is "previous file"
-    const std::string cur =
-        E.buf().filename.empty() ? std::string{} : state_file_key(E.buf().filename);
+    const std::string cur = E.buf().filename.empty()
+                                ? std::string{}
+                                : state_file_key(E.buf().filename);
     std::error_code ec;
-    const std::filesystem::path cwd =
-        std::filesystem::weakly_canonical(std::filesystem::current_path(ec), ec);
+    const std::filesystem::path cwd = std::filesystem::weakly_canonical(
+        std::filesystem::current_path(ec), ec);
     std::vector<PickItem> items;
     for(const std::string& p : recent_list(300)) {
         if(p == cur) continue;
@@ -605,9 +844,9 @@ void picker_recent() {
 
 void picker_register_commands() {
     command_add({.name = "Files",
-        .desc = "Fuzzy file finder",
-            .nargs = Nargs::None,
-            .run = [](const CmdLine&) { picker_files(); }});
+                 .desc = "Fuzzy file finder",
+                 .nargs = Nargs::None,
+                 .run = [](const CmdLine&) { picker_files(); }});
     command_add({.name = "Grep",
                  .desc = "Live grep (rg)",
                  .nargs = Nargs::None,

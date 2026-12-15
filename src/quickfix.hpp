@@ -30,10 +30,9 @@ struct QfCounts {
 };
 
 // One global list. Producers (:make, :cbuffer, later :grep / LSP) call
-// qf_begin() and then qf_add() as results arrive, or qf_set() with all of them.
+// qf_begin() and then qf_add() as results arrive.
 void qf_begin(std::string title);
 void qf_add(QfEntry e);  // drops an entry identical to the previous one
-void qf_set(std::string title, std::vector<QfEntry> entries);
 
 // Attaches a context line to the newest entry. A caret line (col > 0) also
 // fills the column a header lacked (javac) and the end column.

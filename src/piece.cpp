@@ -18,6 +18,7 @@
 #include "piece.hpp"
 #include <algorithm>
 #include <cstddef>
+#include <deque>
 #include <optional>
 #include <span>
 #include <string>
@@ -30,12 +31,15 @@ static size_t span_len(const std::vector<Piece>& v) {
     return n;
 }
 
-PieceTable::PieceTable(std::string_view original)
-    : _original(original) {
-    for(size_t i = _original.find('\n'); i != std::string_view::npos;
-        i = _original.find('\n', i + 1))
+PieceTable::PieceTable(std::string original, bool trim_eol)
+    : _orig(std::move(original)),
+      _orig_len(_orig.size()) {
+    if(trim_eol && _orig_len > 0 && _orig[_orig_len - 1] == '\n') --_orig_len;
+    const std::string_view text(_orig.data(), _orig_len);
+    for(size_t i = text.find('\n'); i != std::string_view::npos;
+        i = text.find('\n', i + 1))
         _orig_lf.push_back(i);
-    if(!original.empty()) _root = make({Src::Orig, 0, original.size()});
+    if(_orig_len > 0) _root = make({Src::Orig, 0, _orig_len});
     _deco_q.push_back(TextEdit{.reset = true});
 }
 
@@ -48,7 +52,8 @@ size_t PieceTable::count_lf(Src s, size_t off, size_t len) const {
 
 std::string_view PieceTable::bytes(const Piece& p) const {
     const std::string_view buf =
-        (p.src == Src::Orig) ? _original : std::string_view(_add);
+        (p.src == Src::Orig) ? std::string_view(_orig.data(), _orig_len)
+                             : std::string_view(_add);
     return buf.substr(p.off, p.len);
 }
 
@@ -136,16 +141,22 @@ std::pair<PieceTable::Id, PieceTable::Id> PieceTable::split(Id t, size_t pos) {
     return {t, merge(tail, oldr)};
 }
 
+// Typing appends to the add buffer right after the previous insert, so the
+// rightmost piece of `t` can usually just grow. Only the right spine's sums
+// change, each by exactly what the piece gained: no pull(), no path stack.
 bool PieceTable::try_expanded(Id t, size_t add_off, size_t n) {
     if(t == NIL) return false;
-    std::vector<Id> path;
-    for(Id c = t; c != NIL; c = _n[c].r) path.push_back(c);
-    Node& last = _n[path.back()];
-    if(last.p.src != Src::Add || last.p.off + last.p.len != add_off)
-        return false;
-    last.p.len += n;
-    last.lf += count_lf(Src::Add, add_off, n);
-    for(auto it = path.rbegin(); it != path.rend(); ++it) pull(*it);
+    Id last = t;
+    while(_n[last].r != NIL) last = _n[last].r;
+    const Piece& p = _n[last].p;
+    if(p.src != Src::Add || p.off + p.len != add_off) return false;
+    const size_t lf = count_lf(Src::Add, add_off, n);
+    _n[last].p.len += n;
+    _n[last].lf += lf;
+    for(Id c = t; c != NIL; c = _n[c].r) {
+        _n[c].sum_len += n;
+        _n[c].sum_lf += lf;
+    }
     return true;
 }
 
@@ -188,10 +199,27 @@ void PieceTable::raw_insert_pieces(size_t pos, const std::vector<Piece>& ps) {
     anchors_insert(pos, span_len(ps));
 }
 
-void PieceTable::replace_span(size_t pos, size_t del,
+void PieceTable::replace_span(size_t pos,
+                              size_t del,
                               const std::vector<Piece>& ins) {
     if(del > 0) raw_remove(pos, del, nullptr);
     if(!ins.empty()) raw_insert_pieces(pos, ins);
+}
+
+// replace_span for undo/redo, also feeding the LSP the exact edit (it used
+// to get a reset, i.e. a full-text didChange on every u). span_edit has the
+// byte and line/col points; the UTF-16 columns need the text on both sides.
+void PieceTable::replace_span_tracked(TextEdit& te,
+                                      size_t pos,
+                                      size_t del,
+                                      const std::vector<Piece>& ins) {
+    if(_lsp_u16) {
+        te.start_u16 = u16_col(te.start_pt);
+        te.old_end_u16 = u16_col(te.old_end_pt);
+    }
+    replace_span(pos, del, ins);
+    if(_lsp_u16) te.new_end_u16 = u16_col(te.new_end_pt);
+    if(_lsp_on) note_lsp(te);
 }
 
 void PieceTable::begin_group() {
@@ -229,33 +257,6 @@ void PieceTable::set_history_limit(size_t n) {
     if(_depth == 0) trim_history();
 }
 
-void PieceTable::set_untracked(bool on) {
-    _untracked = on;
-    if(!on || _depth != 0) return;
-    _hist.clear();
-    _head = _saved_head = 0;
-    _rev_open = false;
-}
-
-// The add buffer only ever grows, so a program that rewrites the same few
-// KB every frame would leak. With no history nothing refers to old add
-// bytes: fold the whole text into one fresh piece. Anchors are positions in
-// the text and do not move.
-void PieceTable::compact() {
-    if(!_untracked || _depth != 0) return;
-    if(_add.size() < (size_t{1} << 20) || _add.size() < 4 * size()) return;
-    std::string t = text();
-    _n.clear();
-    _free.clear();
-    _root = NIL;
-    _add = std::move(t);
-    _add_lf.clear();
-    for(size_t i = _add.find('\n'); i != std::string::npos;
-        i = _add.find('\n', i + 1))
-        _add_lf.push_back(i);
-    if(!_add.empty()) _root = make({Src::Add, 0, _add.size()});
-}
-
 PieceTable::Revision& PieceTable::open_rev() {
     if(!_rev_open) {
         if(_saved_head != npos && _saved_head > _head) _saved_head = npos;
@@ -288,7 +289,7 @@ size_t u16_units(std::string_view s) {
     size_t n = 0;
     for(const char ch : s) {
         const auto b = static_cast<unsigned char>(ch);
-        if((b ^ 0xC0) != 0x80) ++n;
+        if((b & 0xC0) != 0x80) ++n;
         if(b >= 0xF0) ++n;
     }
     return n;
@@ -379,7 +380,6 @@ void PieceTable::push_capped(std::vector<TextEdit>& q, const TextEdit& e) {
 
 void PieceTable::log_edit(const TextEdit& e, bool deco) {
     if(_lsp_on) note_lsp(e);
-    push_capped(_journal, e);
     if(deco) push_capped(_deco_q, e);
     if(_on_edit && !e.reset) _on_edit(e, origin);
 }
@@ -392,7 +392,8 @@ void PieceTable::note_deco_replace(size_t pos, size_t del, size_t ins) {
     push_capped(_deco_q, e);
 }
 
-TextEdit PieceTable::span_edit(size_t pos, size_t del,
+TextEdit PieceTable::span_edit(size_t pos,
+                               size_t del,
                                const std::vector<Piece>& ins) const {
     TextEdit te;
     te.start = pos;
@@ -424,17 +425,14 @@ std::optional<size_t> PieceTable::undo() {
     const Revision& rev = _hist[--_head];
     for(auto it = rev.edits.rbegin(); it != rev.edits.rend(); ++it) {
         const size_t del = span_len(it->inserted);
-        const TextEdit te = span_edit(it->pos, del, it->removed);
-        replace_span(it->pos, del, it->removed);
+        TextEdit te = span_edit(it->pos, del, it->removed);
+        replace_span_tracked(te, it->pos, del, it->removed);
         for(const auto& [id, off] : it->orphans)  // marks that were in the text
             anchor_move(id, it->pos + off);
         _orphans.clear();
         note_deco_replace(it->pos, del, span_len(it->removed));
         if(_on_edit) _on_edit(te, Origin::Undo);
     }
-    TextEdit r;
-    r.reset = true;
-    log_edit(r, false);
     size_t first = size();
     for(const auto& e : rev.edits) first = std::min(first, e.pos);
     return std::min(first, size());
@@ -449,15 +447,12 @@ std::optional<size_t> PieceTable::redo() {
     const Revision& rev = _hist[_head++];
     for(const Edit& e : rev.edits) {
         const size_t del = span_len(e.removed);
-        const TextEdit te = span_edit(e.pos, del, e.inserted);
-        replace_span(e.pos, del, e.inserted);
+        TextEdit te = span_edit(e.pos, del, e.inserted);
+        replace_span_tracked(te, e.pos, del, e.inserted);
         _orphans.clear();
         note_deco_replace(e.pos, del, span_len(e.inserted));
         if(_on_edit) _on_edit(te, Origin::Redo);
     }
-    TextEdit r;
-    r.reset = true;
-    log_edit(r, false);
     return std::min(rev.edits.front().pos, size());
 }
 
@@ -488,8 +483,7 @@ bool PieceTable::import_history(const SavedHistory& h) {
         if(!s.empty()) v.push_back({Src::Add, add_text(s), s.size()});
         return v;
     };
-    std::vector<Revision> hist;
-    hist.reserve(h.revs.size());
+    std::deque<Revision> hist;
     for(const auto& rev : h.revs) {
         Revision r;
         for(const SavedEdit& e : rev)
@@ -513,7 +507,7 @@ PieceTable& PieceTable::insert(size_t pos, std::string_view text) {
     const size_t su = _lsp_u16 ? u16_col(sp) : 0;
     Group g(*this);
     const size_t add_off = raw_insert(pos, text);
-    if(!_untracked) record_insert(pos, add_off, text.size());
+    record_insert(pos, add_off, text.size());
     TextEdit te;
     te.start = te.old_end = pos;
     te.new_end = pos + text.size();
@@ -565,14 +559,14 @@ PieceTable& PieceTable::remove(size_t pos, size_t n) {
     te.start_u16 = te.new_end_u16 = su;
     te.old_end_u16 = eu;
     log_edit(te);
-    if(_untracked) return *this;  // nothing will ever undo this
     Revision& rev = open_rev();
     if(!rev.edits.empty()) {
         Edit& e = rev.edits.back();
         if(e.inserted.empty() && !e.removed.empty()) {
             if(pos + n == e.pos) {  // new text goes in front of the old
                 for(auto& o : e.orphans) o.second += n;
-                orphans.insert(orphans.end(), e.orphans.begin(), e.orphans.end());
+                orphans.insert(
+                    orphans.end(), e.orphans.begin(), e.orphans.end());
                 e.orphans = std::move(orphans);
                 removed.insert(
                     removed.end(), e.removed.begin(), e.removed.end());
@@ -582,13 +576,15 @@ PieceTable& PieceTable::remove(size_t pos, size_t n) {
             }
             if(pos == e.pos) {  // new text goes after the old
                 const size_t before = span_len(e.removed);
-                std::erase_if(orphans, [&](const auto& o) {  // already collapsed
-                    for(const auto& k : e.orphans)           // by the earlier cut
-                        if(k.first == o.first) return true;
-                    return false;
-                });
+                std::erase_if(
+                    orphans, [&](const auto& o) {       // already collapsed
+                        for(const auto& k : e.orphans)  // by the earlier cut
+                            if(k.first == o.first) return true;
+                        return false;
+                    });
                 for(auto& o : orphans) o.second += before;
-                e.orphans.insert(e.orphans.end(), orphans.begin(), orphans.end());
+                e.orphans.insert(
+                    e.orphans.end(), orphans.begin(), orphans.end());
                 e.removed.insert(
                     e.removed.end(), removed.begin(), removed.end());
                 return *this;
@@ -628,7 +624,9 @@ std::string PieceTable::text(size_t pos, size_t n) const {
     return out;
 }
 
-void PieceTable::chunks(Id t, size_t lo, size_t hi,
+void PieceTable::chunks(Id t,
+                        size_t lo,
+                        size_t hi,
                         const std::function<void(std::string_view)>& fn) const {
     if(t == NIL || lo >= hi) return;
     const Node& n = _n[t];
@@ -644,7 +642,8 @@ void PieceTable::chunks(Id t, size_t lo, size_t hi,
 }
 
 void PieceTable::for_each_chunk(
-    size_t pos, size_t n,
+    size_t pos,
+    size_t n,
     const std::function<void(std::string_view)>& fn) const {
     if(pos >= size()) return;
     n = std::min(n, size() - pos);
@@ -724,7 +723,9 @@ size_t PieceTable::line_of(size_t pos) const {
         }
         lines += lf_of(n.l);
         pos -= lsz;
-        if(pos < n.p.len) { return lines + count_lf(n.p.src, n.p.off, pos); }
+        if(pos < n.p.len) {
+            return lines + count_lf(n.p.src, n.p.off, pos);
+        }
         lines += n.lf;
         pos -= n.p.len;
         t = n.r;

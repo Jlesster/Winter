@@ -140,8 +140,8 @@ void paint_frame(const Overlay& o) {
     }
     if(!s.footer.empty() && W > 6) {
         const std::string f = " " + clip_cells(s.footer, W - 6) + " ";
-        overlay_put(o.id, W - 2 - text_width(f), H - 1, f,
-                    footer_focused ? fst : bst);
+        overlay_put(
+            o.id, W - 2 - text_width(f), H - 1, f, footer_focused ? fst : bst);
     }
 }
 
@@ -186,6 +186,21 @@ OverlayId overlay_open(OverlaySpec spec) {
     return g_ov.back().id;
 }
 
+void overlay_resized() {
+    std::vector<std::function<void()>> fns;
+    for(const Overlay& o : g_ov)
+        if(o.spec.on_resize) fns.push_back(o.spec.on_resize);
+    for(const auto& f : fns) f();
+}
+
+bool overlay_size(OverlayId id, int& w, int& h) {
+    const Overlay* o = find(id);
+    if(!o) return false;
+    w = o->spec.w;
+    h = o->spec.h;
+    return true;
+}
+
 void overlay_edit(OverlayId id, const std::function<void(OverlaySpec&)>& fn) {
     Overlay* o = find(id);
     if(!o || !fn) return;
@@ -210,8 +225,6 @@ void overlay_close(OverlayId id) {
 void overlay_close_all() {
     for(const OverlayId id : top_down()) overlay_close(id);
 }
-
-bool overlay_any() { return !g_ov.empty(); }
 
 bool overlay_modal() {
     for(const Overlay& o : g_ov)

@@ -112,8 +112,7 @@ struct KeepPrimary {
 void sort_by_pos(std::vector<Cur>& v) {
     std::vector<std::pair<size_t, size_t>> k(v.size());  // {offset, index}
     for(size_t i = 0; i < v.size(); ++i) k[i] = {at(v[i].pos), i};
-    std::ranges::stable_sort(
-        k, {}, &std::pair<size_t, size_t>::first);
+    std::ranges::stable_sort(k, {}, &std::pair<size_t, size_t>::first);
     std::vector<Cur> out;
     out.reserve(v.size());
     for(const auto& p : k) out.push_back(v[p.second]);
@@ -181,24 +180,37 @@ bool needle_of(Sel& s, std::string& needle) {
 // word character.
 bool is_whole(const std::string& s, size_t p, size_t n) {
     const bool l = word_char(s[p]) && p > 0 && word_char(s[p - 1]);
-    const bool r = word_char(s[p + n - 1]) && p + n < s.size() &&
-                   word_char(s[p + n]);
+    const bool r =
+        word_char(s[p + n - 1]) && p + n < s.size() && word_char(s[p + n]);
     return !l && !r;
 }
 
-// Start of every (non-overlapping) match, ascending.
-std::vector<size_t> find_all(const std::string& hay, const std::string& needle,
-                             bool whole) {
-    std::vector<size_t> out;
+// Calls fn(start) for each (non-overlapping) match, ascending, until fn
+// returns false.
+template <class Fn>
+void each_hit(const std::string& hay,
+              const std::string& needle,
+              bool whole,
+              Fn&& fn) {
     size_t h = hay.find(needle);
     while(h != std::string::npos) {
         if(!whole || is_whole(hay, h, needle.size())) {
-            out.push_back(h);
+            if(!fn(h)) return;
             h = hay.find(needle, h + needle.size());
         } else {
             h = hay.find(needle, h + 1);
         }
     }
+}
+
+// Start of every (non-overlapping) match, ascending.
+std::vector<size_t>
+find_all(const std::string& hay, const std::string& needle, bool whole) {
+    std::vector<size_t> out;
+    each_hit(hay, needle, whole, [&](size_t h) {
+        out.push_back(h);
+        return true;
+    });
     return out;
 }
 
@@ -226,25 +238,23 @@ void add_next_impl(bool skip) {
     std::string needle;
     if(!needle_of(s, needle)) return;
     const std::string all = pt().text();
-    const std::vector<size_t> hits = find_all(all, needle, S.whole_word);
     const std::vector<size_t> taken = taken_starts(s.lo);
     const auto free = [&](size_t h) {
         return !std::ranges::binary_search(taken, h);
     };
     size_t from = s.hi;
     for(const Cur& c : S.extra) from = std::max(from, at(c.pos) + 1);
-    size_t hit = std::string::npos;
-    for(size_t h : hits)
-        if(h >= from && free(h)) {
-            hit = h;
-            break;
-        }
-    if(hit == std::string::npos)  // wrap
-        for(size_t h : hits)
-            if(free(h)) {
-                hit = h;
-                break;
-            }
+    // First free match at or after `from`; failing that (wrap) the first free
+    // one anywhere. One lazy pass that stops as soon as the first is found.
+    size_t hit = std::string::npos, first_free = std::string::npos;
+    each_hit(all, needle, S.whole_word, [&](size_t h) {
+        if(!free(h)) return true;
+        if(first_free == std::string::npos) first_free = h;
+        if(h < from) return true;
+        hit = h;
+        return false;
+    });
+    if(hit == std::string::npos) hit = first_free;  // wrap
     if(hit == std::string::npos) {
         editor_set_status_message("No more matches");
         return;
@@ -328,6 +338,8 @@ void mc_each(const std::function<void()>& fn) {
     sort_by_pos(all);
 
     S.count = all.size();
+    constexpr size_t kReparseEach = 8;
+    const Syntax::Defer defer(E.buf().syntax, all.size() > kReparseEach);
     S.prim = 0;
     for(size_t i = 0; i < all.size(); ++i)
         if(all[i].pos == prim.pos) S.prim = i;
@@ -346,9 +358,8 @@ void mc_each(const std::function<void()>& fn) {
     };
     std::vector<Key> keys(all.size());
     for(size_t i = 0; i < all.size(); ++i)
-        keys[i] = {at(all[i].pos),
-                   E.mode == VISUAL ? at(all[i].van) : size_t{0},
-                   i};
+        keys[i] = {
+            at(all[i].pos), E.mode == VISUAL ? at(all[i].van) : size_t{0}, i};
     std::ranges::stable_sort(keys, [](const Key& a, const Key& b) {
         return std::tie(a.pos, a.van) < std::tie(b.pos, b.van);
     });

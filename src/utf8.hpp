@@ -85,11 +85,6 @@ inline Decoded utf8_decode(std::string_view s, size_t i) {
     return {cp, static_cast<uint8_t>(n)};
 }
 
-inline size_t utf8_next(std::string_view s, size_t i) {
-    if(i >= s.size()) return s.size();
-    return i + utf8_decode(s, i).len;
-}
-
 inline size_t utf8_prev(std::string_view s, size_t i) {
     if(i == 0) return 0;
     if(i > s.size()) i = s.size();
@@ -101,6 +96,11 @@ inline size_t utf8_prev(std::string_view s, size_t i) {
     }
     if(j + utf8_decode(s, j).len == i) return j;
     return i - 1;
+}
+
+inline size_t utf8_next(std::string_view s, size_t i) {
+    if(i >= s.size()) return s.size();
+    return i + utf8_decode(s, i).len;
 }
 
 inline int utf8_width(char32_t c) { return gr_cp_width(c); }

@@ -19,37 +19,41 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
-#include <format>
 #include <filesystem>
+#include <format>
+#include <fstream>
 #include <functional>
+#include <ios>
 #include <iterator>
 #include <memory>
-#include <spawn.h>
-#include <sys/wait.h>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "buflist.hpp"
 #include "columns.hpp"
+#include "complete_local.hpp"
 #include "command.hpp"
 #include "core.hpp"
 #include "diag.hpp"
 #include "editor.hpp"
+#include "fuzzy.hpp"
 #include "jumplist.hpp"
 #include "keys.hpp"
 #include "loop.hpp"
-#include "markdown.hpp"
 #include "lsp_client.hpp"
 #include "lsp_sync.hpp"
+#include "markdown.hpp"
 #include "multicursor.hpp"
 #include "normal.hpp"
 #include "num.hpp"
 #include "overlay.hpp"
 #include "piece.hpp"
+#include "shell.hpp"
 #include "snippet.hpp"
 #include "syntax.hpp"
 #include "theme.hpp"
@@ -74,32 +78,32 @@ struct KindLook {
 };
 
 constexpr KindLook kKinds[] = {
-    {"\ueb63", "unknown", nullptr, 0x9399b2},                  //  0
-    {"\uea93", "text", nullptr, 0xa6adc8},                     //  1
-    {"\uea8c", "method", "method", 0x89b4fa},                  //  2
-    {"\uea8c", "function", "function", 0x89b4fa},              //  3
-    {"\uea8c", "constructor", "constructor", 0x74c7ec},        //  4
-    {"\ueb5f", "field", "field", 0xb4befe},                    //  5
-    {"\uea88", "variable", "variable", 0xb4befe},              //  6
-    {"\ueb5b", "class", "type", 0xf9e2af},                     //  7
-    {"\ueb61", "interface", "type", 0xf9e2af},                 //  8
-    {"\uea8b", "module", "module", 0xb4befe},                  //  9
-    {"\ueb65", "property", "property", 0xb4befe},              // 10
-    {"\uea96", "unit", "number", 0xfab387},                    // 11
-    {"\uea95", "value", "constant", 0xfab387},                 // 12
-    {"\uea95", "enum", "type", 0xf9e2af},                      // 13
-    {"\ueb62", "keyword", "keyword", 0xcba6f7},                // 14
-    {"\uf0c4", "snippet", nullptr, 0xa6e3a1},                  // 15
-    {"\ueb5c", "color", nullptr, 0xf5c2e7},                    // 16
-    {"\uea7b", "file", nullptr, 0xa6adc8},                     // 17
-    {"\uea94", "reference", nullptr, 0xa6adc8},                // 18
-    {"\uea83", "folder", nullptr, 0x89b4fa},                   // 19
-    {"\ueb5e", "enum_member", "constant", 0xfab387},           // 20
-    {"\ueb5d", "constant", "constant", 0xfab387},              // 21
-    {"\uea91", "struct", "type", 0xf9e2af},                    // 22
-    {"\uea86", "event", "label", 0x74c7ec},                    // 23
-    {"\ueb64", "operator", "operator", 0x89dceb},              // 24
-    {"\uea92", "type_parameter", "type.parameter", 0xeba0ac},  // 25
+    {"\ueb63", "unknown",        nullptr,          0x9399b2}, //  0
+    {"\uea93", "text",           nullptr,          0xa6adc8}, //  1
+    {"\uea8c", "method",         "method",         0x89b4fa}, //  2
+    {"\uea8c", "function",       "function",       0x89b4fa}, //  3
+    {"\uea8c", "constructor",    "constructor",    0x74c7ec}, //  4
+    {"\ueb5f", "field",          "field",          0xb4befe}, //  5
+    {"\uea88", "variable",       "variable",       0xb4befe}, //  6
+    {"\ueb5b", "class",          "type",           0xf9e2af}, //  7
+    {"\ueb61", "interface",      "type",           0xf9e2af}, //  8
+    {"\uea8b", "module",         "module",         0xb4befe}, //  9
+    {"\ueb65", "property",       "property",       0xb4befe}, // 10
+    {"\uea96", "unit",           "number",         0xfab387}, // 11
+    {"\uea95", "value",          "constant",       0xfab387}, // 12
+    {"\uea95", "enum",           "type",           0xf9e2af}, // 13
+    {"\ueb62", "keyword",        "keyword",        0xcba6f7}, // 14
+    {"\uf0c4", "snippet",        nullptr,          0xa6e3a1}, // 15
+    {"\ueb5c", "color",          nullptr,          0xf5c2e7}, // 16
+    {"\uea7b", "file",           nullptr,          0xa6adc8}, // 17
+    {"\uea94", "reference",      nullptr,          0xa6adc8}, // 18
+    {"\uea83", "folder",         nullptr,          0x89b4fa}, // 19
+    {"\ueb5e", "enum_member",    "constant",       0xfab387}, // 20
+    {"\ueb5d", "constant",       "constant",       0xfab387}, // 21
+    {"\uea91", "struct",         "type",           0xf9e2af}, // 22
+    {"\uea86", "event",          "label",          0x74c7ec}, // 23
+    {"\ueb64", "operator",       "operator",       0x89dceb}, // 24
+    {"\uea92", "type_parameter", "type.parameter", 0xeba0ac}, // 25
 };
 static_assert(std::size(kKinds) == 26);
 
@@ -142,11 +146,17 @@ struct Session {
 
 Session S;
 unsigned g_seq = 0;
+size_t g_rword = 0;   // word start the request was sent for
+size_t g_rline = 0;   // line the request was sent on
+unsigned g_rseq = 0;  // sequence number of the request in flight
 TimerId g_timer = 0;
 TimerId g_rtimer = 0;
 std::string g_last;
-std::string g_trace;  // what the last request / reply / key did (CompletionLast)
+std::string
+    g_trace;  // what the last request / reply / key did (CompletionLast)
 std::string g_hover_raw;  // raw text of the last hover, for :HoverLast
+int g_rid = 0;
+LspId g_rserver = 0;
 
 bool word_byte(unsigned char c) {
     return std::isalnum(c) || c == '_' || c >= 0x80;
@@ -157,20 +167,6 @@ size_t word_start_at(const PieceTable& pt, size_t cursor) {
     size_t s = cursor;
     while(s > ls && word_byte(static_cast<unsigned char>(pt.at(s - 1)))) --s;
     return s;
-}
-
-std::string fit(std::string_view s, int w) {
-    std::string out;
-    int used = 0;
-    for(size_t i = 0; i < s.size();) {
-        const Decoded d = utf8_decode(s, i);
-        const int cw = cell_width(d.cp, 0);
-        if(used + cw > w) break;
-        out.append(s.substr(i, d.len));
-        used += cw;
-        i += d.len;
-    }
-    return out;
 }
 
 Style pop_base() {
@@ -207,7 +203,7 @@ std::vector<std::string> wrap(std::string_view text, int w, size_t max) {
         for(size_t i = 0; i < para.size() && out.size() < max;) {
             size_t j = para.find(' ', i);
             if(j == std::string_view::npos) j = para.size();
-            const std::string word = fit(para.substr(i, j - i), w);
+            const std::string word = clip_cells(para.substr(i, j - i), w);
             i = j + 1;
             if(word.empty()) continue;
             if(!line.empty() && text_width(line) + 1 + text_width(word) > w) {
@@ -273,8 +269,8 @@ Mask mask_ranges(const PieceTable& pt, size_t ws, size_t cur) {
     return out;
 }
 
-std::vector<Edit> parse_extras(const Json& list, const PieceTable& pt,
-                               bool utf16, size_t limit) {
+std::vector<Edit>
+parse_extras(const Json& list, const PieceTable& pt, bool utf16, size_t limit) {
     std::vector<Edit> out;
     if(!list.is_array()) return out;
     for(const Json& e : list.items()) {
@@ -306,8 +302,11 @@ std::ptrdiff_t apply_extras(PieceTable& pt, std::vector<Edit> extra) {
     return shift;
 }
 
-Item parse_item(const Json& j, const PieceTable& pt, bool utf16,
-                size_t word_start, size_t cursor) {
+Item parse_item(const Json& j,
+                const PieceTable& pt,
+                bool utf16,
+                size_t word_start,
+                size_t cursor) {
     Item it;
     it.raw = j;
     it.label = std::string(j["label"].as_str());
@@ -340,47 +339,23 @@ Item parse_item(const Json& j, const PieceTable& pt, bool utf16,
         it.tail = end > cursor ? end - cursor : 0;
     }
     it.start = std::min(it.start, cursor);
+    // Servers like neocmakelsp send callables as bare names. Add the call
+    // parens ourselves, unless the server already did or one is already there.
+    if(!it.snippet && (it.kind == 2 || it.kind == 3 || it.kind == 4) &&
+       !te.is_object() && it.text.find('(') == std::string::npos) {
+        const size_t after = cursor + it.tail;
+        if(after >= pt.size() || pt.at(after) != '(') {
+            std::string esc;
+            for(const char c : it.text) {
+                if(c == '\\' || c == '$' || c == '}') esc += '\\';
+                esc += c;
+            }
+            it.text = esc + "($0)";
+            it.snippet = true;
+        }
+    }
     it.extra = parse_extras(j["additionalTextEdits"], pt, utf16, it.start);
     return it;
-}
-
-bool has_upper(std::string_view s) {
-    return std::ranges::any_of(
-        s, [](unsigned char c) { return std::isupper(c) != 0; });
-}
-
-bool screaming(std::string_view s) {
-    return s.size() >= 2 && has_upper(s) &&
-           !std::ranges::any_of(
-               s, [](unsigned char c) { return std::islower(c) != 0; });
-}
-
-bool word_start(std::string_view f, size_t i) {
-    if(i == 0) return true;
-    const unsigned char p = static_cast<unsigned char>(f[i - 1]);
-    const unsigned char c = static_cast<unsigned char>(f[i]);
-    return !std::isalnum(p) || (std::islower(p) && std::isupper(c));
-}
-
-int rank(std::string_view f, std::string_view q) {
-    if(q.empty()) return 0;
-    const auto ieq = [](char a, char b) {
-        return std::tolower(static_cast<unsigned char>(a)) ==
-               std::tolower(static_cast<unsigned char>(b));
-    };
-    if(f.size() >= q.size() && std::equal(q.begin(), q.end(), f.begin(), ieq)) {
-        if(has_upper(q) && !f.starts_with(q)) return 1;
-        if(!has_upper(q) && screaming(f)) return 1;
-        return 0;
-    }
-    for(size_t i = 0; i < f.size(); ++i) {
-        if(!ieq(f[i], q[0]) || !word_start(f, i)) continue;
-        size_t qi = 1;
-        for(size_t j = i + 1; j < f.size() && qi < q.size(); ++j)
-            if(ieq(f[j], q[qi])) ++qi;
-        if(qi == q.size()) return 2;
-    }
-    return -1;
 }
 
 // Which bytes of `label` the typed text `q` matched, mirroring rank() above.
@@ -397,7 +372,7 @@ std::vector<char> match_hits(std::string_view label, std::string_view q) {
         return hit;
     }
     for(size_t i = 0; i < label.size(); ++i) {
-        if(!ieq(label[i], q[0]) || !word_start(label, i)) continue;
+        if(!ieq(label[i], q[0]) || !fuzzy::word_start(label, i)) continue;
         std::vector<size_t> at{i};
         for(size_t j = i + 1; j < label.size() && at.size() < q.size(); ++j)
             if(ieq(label[j], q[at.size()])) at.push_back(j);
@@ -416,7 +391,7 @@ bool refilter() {
     for(size_t i = 0; i < S.items.size(); ++i) {
         Item& it = S.items[i];
         const bool own = it.start != S.word_start && it.start <= cur;
-        it.rank = rank(it.filter, own ? pt.text(it.start, cur - it.start) : q);
+        it.rank = fuzzy::rank(it.filter, own ? pt.text(it.start, cur - it.start) : q);
         if(it.rank >= 0) S.shown.push_back(i);
     }
     std::ranges::stable_sort(S.shown, [](size_t a, size_t b) {
@@ -447,39 +422,40 @@ void close() {
     const OverlayId id = S.id;
     ++S.gen;
     ++g_seq;
+    g_rid = 0;
     cancel_pending();
     reset();
     if(id) overlay_close(id);
 }
 
-void resolve_late(Buffer* buf, LspId server, bool utf16, const Item& it,
-                  size_t start) {
+void resolve_late(
+    Buffer* buf, LspId server, bool utf16, const Item& it, size_t start) {
     const auto doc = lsp_sync_doc(*buf, true);
     if(!doc) return;
     const uint64_t rev = buf->pt.revision();
-    lsp_request(
-        server,
-        "completionItem/resolve",
-        it.raw,
-        [=](const Json& result, const Json& error) {
-            if(!error.is_null() || !result.is_object()) return;
-            const Json& e = result["additionalTextEdits"];
-            if(!e.is_array() || e.items().empty()) return;
-            if(buf != &E.buf() || buf->pt.revision() != rev ||
-               cursor_offset() < start) {
-                editor_set_status_message(
-                    "completion: auto-import skipped (buffer changed)");
-                return;
-            }
-            PieceTable& pt = buf->pt;
-            auto extra = parse_extras(e, pt, utf16, start);
-            if(extra.empty()) return;
-            const size_t cur = cursor_offset();
-            PieceTable::Group g(pt);
-            const std::ptrdiff_t shift = apply_extras(pt, std::move(extra));
-            set_cursor_offset(
-                static_cast<size_t>(static_cast<std::ptrdiff_t>(cur) + shift));
-        });
+    lsp_request(server,
+                "completionItem/resolve",
+                it.raw,
+                [=](const Json& result, const Json& error) {
+                    if(!error.is_null() || !result.is_object()) return;
+                    const Json& e = result["additionalTextEdits"];
+                    if(!e.is_array() || e.items().empty()) return;
+                    if(buf != &E.buf() || buf->pt.revision() != rev ||
+                       cursor_offset() < start) {
+                        editor_set_status_message(
+                            "completion: auto-import skipped (buffer changed)");
+                        return;
+                    }
+                    PieceTable& pt = buf->pt;
+                    auto extra = parse_extras(e, pt, utf16, start);
+                    if(extra.empty()) return;
+                    const size_t cur = cursor_offset();
+                    PieceTable::Group g(pt);
+                    const std::ptrdiff_t shift =
+                        apply_extras(pt, std::move(extra));
+                    set_cursor_offset(static_cast<size_t>(
+                        static_cast<std::ptrdiff_t>(cur) + shift));
+                });
 }
 
 bool has_unmatched_tail(std::string_view t) {
@@ -515,7 +491,8 @@ void accept() {
     Buffer* buf = S.buf;
     const LspId server = S.server;
     const bool utf16 = S.utf16;
-    const bool late = S.can_resolve && !it.resolved && it.extra.empty();
+    const bool late = S.can_resolve && !it.resolved && it.extra.empty() &&
+                      !it.raw["command"].is_object();
     PieceTable& pt = buf->pt;
     const auto cur = static_cast<std::ptrdiff_t>(cursor_offset());
     close();
@@ -536,8 +513,7 @@ void accept() {
         // pass; the extra cursors are anchors and follow them by themselves,
         // the primary is moved by hand.
         const std::ptrdiff_t shift = apply_extras(pt, std::move(it.extra));
-        if(multi)
-            set_cursor_offset(static_cast<size_t>(cur + shift));
+        if(multi) set_cursor_offset(static_cast<size_t>(cur + shift));
 
         // Replace the word before the cursor `at` and put the item in.
         // Returns where the word started.
@@ -549,7 +525,8 @@ void accept() {
                 at + static_cast<std::ptrdiff_t>(it.tail),
                 s0,
                 static_cast<std::ptrdiff_t>(pt.size()));
-            if(!it.text.empty() && end < static_cast<std::ptrdiff_t>(pt.size()) &&
+            if(!it.text.empty() &&
+               end < static_cast<std::ptrdiff_t>(pt.size()) &&
                pt.at(static_cast<size_t>(end)) == it.text.back() &&
                has_unmatched_tail(it.text))
                 ++end;
@@ -561,8 +538,15 @@ void accept() {
                     "label   : {}\nstart   : {}  tail: {}  cursor: {}  "
                     "extras shift: {}\nreplaced: [{}]\ninserted: [{}]  "
                     "snippet: {}\nraw item: {}\n",
-                    it.label, st, it.tail, at, shift, gone, it.text,
-                    it.snippet, it.raw.dump());
+                    it.label,
+                    st,
+                    it.tail,
+                    at,
+                    shift,
+                    gone,
+                    it.text,
+                    it.snippet,
+                    it.raw.dump());
             if(end > s0) pt.remove(st, static_cast<size_t>(end) - st);
             if(it.snippet && primary) {
                 set_cursor_offset(st);
@@ -587,9 +571,10 @@ void accept() {
                 const bool primary = mc_is_primary();
                 // a cursor that did not type the same word is left alone
                 const std::ptrdiff_t s0 = at - typed;
-                if(!primary && (s0 < 0 || (typed > 0 &&
-                    pt.text(static_cast<size_t>(s0),
-                            static_cast<size_t>(typed)) != prefix)))
+                if(!primary &&
+                   (s0 < 0 || (typed > 0 &&
+                               pt.text(static_cast<size_t>(s0),
+                                       static_cast<size_t>(typed)) != prefix)))
                     return;
                 const size_t st = put(at, primary);
                 if(primary) primary_at = pt.anchor_add(st, Gravity::Left);
@@ -597,6 +582,32 @@ void accept() {
             start = pt.anchor_pos(primary_at).value_or(0);
             pt.anchor_remove(primary_at);
             if(it.snippet) snippet_place_peers();
+        }
+    }
+    const Json& cmd = it.raw["command"];
+    if(cmd.is_object()) {
+        const Json& known =
+            lsp_capabilities(server)["executeCommandProvider"]["commands"];
+        bool declared = false;
+        if(known.is_array())
+            for(const Json& c : known.items())
+                if(c.as_str() == cmd["command"].as_str()) declared = true;
+        if(declared && lsp_sync_doc(*buf, true)) {
+            Json p = Json::obj({
+                {"command", std::string(cmd["command"].as_str())}
+            });
+            if(cmd["arguments"].is_array())
+                p.set("arguments", cmd["arguments"]);
+            lsp_request(server,
+                        "workspace/executeCommand",
+                        std::move(p),
+                        [](const Json&, const Json& err) {
+                            if(!err.is_null())
+                                editor_set_status_message(
+                                    "completion: {}",
+                                    std::string(err["message"].as_str(
+                                        "command failed")));
+                        });
         }
     }
     if(late) resolve_late(buf, server, utf16, it, start);
@@ -643,7 +654,11 @@ Style kind_style(const KindLook& k, const Style& global) {
     return s;
 }
 
-void paint(OverlayId id, int lw, int dw, int inner, int rows,
+void paint(OverlayId id,
+           int lw,
+           int dw,
+           int inner,
+           int rows,
            const std::string& typed) {
     const Style base = pop_base();
     overlay_clear(id, base);
@@ -705,7 +720,7 @@ void paint(OverlayId id, int lw, int dw, int inner, int rows,
             i += d.len;
         }
         if(dw && !it.detail.empty()) {
-            const std::string d = fit(it.detail, dw);
+            const std::string d = clip_cells(it.detail, dw);
             overlay_put(id, inner - text_width(d), y, d, on(dim));
         }
         if(scroll)
@@ -723,7 +738,7 @@ void paint(OverlayId id, int lw, int dw, int inner, int rows,
         overlay_put(id,
                     2,
                     2 + rows + static_cast<int>(i),
-                    fit(S.doc_lines[i], inner - 2),
+                    clip_cells(S.doc_lines[i], inner - 2),
                     doc);
 }
 
@@ -733,6 +748,10 @@ void resolve_selected() {
     const size_t idx = S.shown[S.sel];
     Item& cur = S.items[idx];
     if(cur.resolved || cur.resolving) return;
+    if(cur.raw["command"].is_object()) {
+        cur.resolved = true;
+        return;
+    }
     Buffer* buf = S.buf;
     if(!lsp_sync_doc(*buf, true)) return;
     cur.resolving = true;
@@ -833,9 +852,57 @@ bool is_trigger(LspId s, int c) {
     return false;
 }
 
-void on_reply(unsigned seq, uint64_t rev, Buffer* buf, LspId server,
-              size_t word_start, size_t cur, bool utf16, const Mask& mask,
-              const Json& result, const Json& error) {
+// Built-in sources (complete_local.hpp) add to what the server sent: a server
+// can know nothing of the file. On a label clash the server's item stays.
+void add_local(const Buffer& b, size_t word_start, size_t cur) {
+    for(LocalItem& l : completion_local_items(b, word_start, cur)) {
+        if(S.items.size() >= kMaxItems) break;
+        if(std::ranges::any_of(S.items, [&](const Item& i) {
+               return i.label == l.label;
+           }))
+            continue;
+        Item it;
+        it.label = std::move(l.label);
+        it.filter = l.filter.empty() ? it.label : std::move(l.filter);
+        it.sort = it.label;
+        it.detail = std::move(l.detail);
+        it.doc = std::move(l.doc);
+        it.text = std::move(l.text);
+        it.kind = l.kind;
+        it.snippet = l.snippet;
+        it.start = word_start;
+        it.resolved = true;  // nothing for the server to resolve
+        S.items.push_back(std::move(it));
+    }
+}
+
+// No usable server for this buffer: the built-in sources answer alone.
+void local_only(Buffer& b, size_t word_start, size_t cur) {
+    S.items.clear();
+    ++S.epoch;
+    S.incomplete = false;
+    S.can_resolve = false;
+    add_local(b, word_start, cur);
+    S.server = 0;
+    S.utf16 = true;
+    S.buf = &b;
+    S.word_start = word_start;
+    S.line = b.pt.line_of(cur);
+    g_trace += std::format("built-in sources: {} items\n", S.items.size());
+    if(refilter()) show();
+    else close();
+}
+
+void on_reply(unsigned seq,
+              uint64_t rev,
+              Buffer* buf,
+              LspId server,
+              size_t word_start,
+              size_t cur,
+              bool utf16,
+              const Mask& mask,
+              const Json& result,
+              const Json& error) {
     // The server got a masked copy: give it the real text back right away.
     if(!mask.empty()) lsp_sync_doc(*buf, true);
     struct Unmask {
@@ -844,24 +911,36 @@ void on_reply(unsigned seq, uint64_t rev, Buffer* buf, LspId server,
     } unmask(mask);
     if(seq != g_seq || buf != &E.buf() || E.mode != EditorMode::INSERT) {
         g_trace += std::format("reply #{} dropped: superseded (now #{}) or "
-                               "buffer/mode changed\n", seq, g_seq);
+                               "buffer/mode changed\n",
+                               seq,
+                               g_seq);
         return;
     }
-    if(!error.is_null()) {
-        g_trace += std::format("reply #{} dropped: server error\n", seq);
-        return;
-    }
-    if(buf->pt.revision() != rev || cursor_offset() != cur) {
+    const bool failed = !error.is_null();
+    if(failed)
+        g_trace += std::format("reply #{}: server error, built-in items only\n",
+                               seq);
+    // Typing more of the same word while the server thinks is fine: the menu
+    // is refiltered against the longer prefix below. Anything else (a moved
+    // word, another line, a cursor before the request point) is stale.
+    const size_t now = cursor_offset();
+    if(now < cur || word_start_at(buf->pt, now) != word_start ||
+       buf->pt.line_of(now) != buf->pt.line_of(cur)) {
         g_trace += std::format(
             "reply #{} dropped: buffer moved on (rev {} -> {}, cursor {} -> "
-            "{})\n", seq, rev, buf->pt.revision(), cur, cursor_offset());
+            "{})\n",
+            seq,
+            rev,
+            buf->pt.revision(),
+            cur,
+            now);
         return;
     }
-    const Json& list = result.is_array() ? result : result["items"];
-    if(!list.is_array()) {
+    static const Json kNoItems = Json::arr();
+    const Json& sent = result.is_array() ? result : result["items"];
+    if(!failed && !sent.is_array())
         g_trace += std::format("reply #{} had no item list\n", seq);
-        return close();
-    }
+    const Json& list = !failed && sent.is_array() ? sent : kNoItems;
     S.items.clear();
     ++S.epoch;
     S.incomplete = result.is_object() && result["isIncomplete"].as_bool(false);
@@ -873,6 +952,7 @@ void on_reply(unsigned seq, uint64_t rev, Buffer* buf, LspId server,
         S.items.push_back(parse_item(j, buf->pt, utf16, word_start, cur));
         S.items.back().resolved = !S.can_resolve;
     }
+    add_local(*buf, word_start, cur);
     S.server = server;
     S.utf16 = utf16;
     S.buf = buf;
@@ -880,8 +960,12 @@ void on_reply(unsigned seq, uint64_t rev, Buffer* buf, LspId server,
     S.line = buf->pt.line_of(cursor_offset());
     const bool any = refilter();
     g_trace += std::format(
-        "reply #{}: {} items, {} match the prefix at {}..{} -> {}\n", seq,
-        S.items.size(), S.shown.size(), word_start, cur,
+        "reply #{}: {} items, {} match the prefix at {}..{} -> {}\n",
+        seq,
+        S.items.size(),
+        S.shown.size(),
+        word_start,
+        cur,
         any ? "menu shown" : "menu NOT shown");
     if(any) show();
     else close();
@@ -894,9 +978,12 @@ void request(int kind, const std::string& trigger) {
     const size_t cur = cursor_offset();
     const size_t ws = word_start_at(pt, cur);
     Mask mask = mask_ranges(pt, ws, cur);
-    const auto doc = mask.empty() ? lsp_sync_doc(b, true) : lsp_sync_mask(b, mask);
+    const auto doc =
+        mask.empty() ? lsp_sync_doc(b, true) : lsp_sync_mask(b, mask);
     if(!doc || !supports(doc->server)) {
-        g_trace += "request skipped: no LSP document or no completion support\n";
+        g_trace +=
+            "request skipped: no LSP document or no completion support\n";
+        if(completion_local_applies(b)) local_only(b, ws, cur);
         return;
     }
     if(!mask.empty() && !lsp_sync_masked(b)) mask.clear();  // not applied
@@ -905,7 +992,9 @@ void request(int kind, const std::string& trigger) {
     for(const auto& [a, z] : mask)
         if(a < ws && pt.line_of(a) == pt.line_of(cur))
             col -= static_cast<int64_t>(z - a);
-    Json ctx = Json::obj({{"triggerKind", kind}});
+    Json ctx = Json::obj({
+        {"triggerKind", kind}
+    });
     if(!trigger.empty()) ctx.set("triggerCharacter", trigger);
     const unsigned seq = ++g_seq;
     const uint64_t rev = pt.revision();
@@ -914,22 +1003,36 @@ void request(int kind, const std::string& trigger) {
     const LspId server = doc->server;
     g_trace = std::format(
         "request #{} sent: line {} col {} (offset {}, word starts {}), extras "
-        "active: {}, rev {}\n", seq, pt.line_of(cur), col,
-        cur, ws, mc_active(), rev);
+        "active: {}, rev {}\n",
+        seq,
+        pt.line_of(cur),
+        col,
+        cur,
+        ws,
+        mc_active(),
+        rev);
     if(!mask.empty())
         g_trace += std::format("  extras hidden from the server: {} word(s)\n",
                                mask.size());
-    lsp_request(
+    const auto t0 = std::chrono::steady_clock::now();
+    if(g_rid) lsp_cancel(g_rserver, g_rid);
+    g_rserver = doc->server;
+    g_rword = ws;
+    g_rline = pt.line_of(cur);
+    g_rseq = seq;
+    g_rid = lsp_request(
         doc->server,
         "textDocument/completion",
-        Json::obj({{"textDocument", Json::obj({{"uri", doc->uri}})},
-                   {"position",
-                    Json::obj({{"line", pt.line_of(cur)},
-                               {"character", col}})},
-                   {"context", ctx}}),
+        Json::obj({
+            {"textDocument", Json::obj({{"uri", doc->uri}})            },
+            {"position",
+             Json::obj({{"line", pt.line_of(cur)}, {"character", col}})},
+            {"context",      ctx                                       }
+    }),
         [=](const Json& result, const Json& error) {
-            on_reply(seq, rev, buf, server, ws, cur, utf16, mask, result,
-                     error);
+            if(seq == g_rseq) g_rid = 0;
+            on_reply(
+                seq, rev, buf, server, ws, cur, utf16, mask, result, error);
         });
 }
 
@@ -948,8 +1051,6 @@ void schedule(int kind, std::string trigger = {}) {
 
 }  // namespace
 
-bool completion_active() { return S.id != 0; }
-
 namespace {
 
 // The K hover popup. The rows between rule rows are panes (signature, docs,
@@ -967,11 +1068,11 @@ struct HoverWin {
     OverlayId id = 0;
     std::vector<MdRow> lines;
     std::vector<HoverPane> panes;
-    std::vector<Buffer*> bufs;  // live in E.buffers while the popup is open
+    std::vector<Buffer*> bufs;   // live in E.buffers while the popup is open
     std::vector<win::Win> wins;  // one per pane; never resized after build
     // styled cell runs, [pane][line]; render.cpp lays them over the drawn text
     std::vector<std::vector<std::vector<HoverSeg>>> segs;
-    Rect orect{};                // where the frame was drawn last
+    Rect orect{};  // where the frame was drawn last
     size_t focus = 0, prev = 0;
     bool focused = false;
     bool cw = false;  // <C-w> pending
@@ -1021,8 +1122,12 @@ void hover_split(HoverWin& w) {
 // a row is a line. Styling is kept beside the buffer, as cell runs, and
 // render.cpp lays it over the text once the pane is drawn: the buffer's own
 // decoration store is not involved, so nothing can wipe it.
-void hover_build(HoverWin& w, const Style& code, const Style& head,
-                 const Style& bul, const Style& quo, const Style& link) {
+void hover_build(HoverWin& w,
+                 const Style& code,
+                 const Style& head,
+                 const Style& bul,
+                 const Style& quo,
+                 const Style& link) {
     w.wins.assign(w.panes.size(), win::Win{});
     w.segs.assign(w.panes.size(), {});
     for(size_t i = 0; i < w.panes.size(); ++i) {
@@ -1050,9 +1155,8 @@ void hover_build(HoverWin& w, const Style& code, const Style& head,
             }
             w.segs[i].push_back(std::move(line));
         }
-        b->orig = std::move(text);
         b->eol = true;
-        b->pt = PieceTable(std::string_view(b->orig));
+        b->pt = PieceTable(std::move(text));
         b->wire();
         b->pt.locked = true;
         w.wins[i].buf = b.get();
@@ -1073,10 +1177,9 @@ void hover_teardown() {
         win_apply_rect(m);
     }
     for(Buffer* b : w.bufs)
-        std::erase_if(E.buffers,
-                      [b](const std::unique_ptr<Buffer>& p) {
-                          return p.get() == b;
-                      });
+        std::erase_if(E.buffers, [b](const std::unique_ptr<Buffer>& p) {
+            return p.get() == b;
+        });
     w = HoverWin{};
 }
 
@@ -1102,8 +1205,8 @@ void hover_sync() {
     std::string foot;
     if(w.focused) {
         if(fp.n > static_cast<size_t>(fp.h))
-            foot = std::format("{}%", (E.cy + 1) * 100 /
-                                          static_cast<int>(fp.n));
+            foot =
+                std::format("{}%", (E.cy + 1) * 100 / static_cast<int>(fp.n));
     } else {
         for(const HoverPane& p : w.panes)
             if(p.n > static_cast<size_t>(p.h)) foot = "\u2026";  // more inside
@@ -1145,29 +1248,6 @@ void hover_focus() {
     hover_sync();
 }
 
-extern "C" char** environ;
-
-// Hands a web link to the desktop's default handler, detached and without a
-// shell parsing the URL (it travels as $1). Only web and mail links.
-bool open_url(const std::string& url) {
-    const bool ok = url.starts_with("http://") || url.starts_with("https://") ||
-                    url.starts_with("mailto:");
-    if(!ok) return false;
-    const char* argv[] = {"sh", "-c", "xdg-open \"$1\" >/dev/null 2>&1 &",
-                          "sh", url.c_str(), nullptr};
-    posix_spawnattr_t attr;
-    posix_spawnattr_init(&attr);
-    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
-    pid_t pid = 0;
-    const int rc = posix_spawnp(&pid, "sh", nullptr, &attr,
-                                const_cast<char* const*>(argv), environ);
-    posix_spawnattr_destroy(&attr);
-    if(rc != 0) return false;
-    int st = 0;  // the shell backgrounds xdg-open and exits at once
-    while(waitpid(pid, &st, 0) == -1 && errno == EINTR) {}
-    return true;
-}
-
 // A file:// link opens as a buffer. The popup closes first: while it has focus
 // the "current" view is its own, so the file would land in there. Any #fragment
 // (#L12 and the like) is dropped; only the file is opened.
@@ -1177,7 +1257,8 @@ bool open_file_link(const std::string& url) {
         u = u.substr(0, h);
     const std::string path = lsp_path(u);
     std::error_code ec;
-    if(path.empty() || !std::filesystem::is_regular_file(path, ec)) return false;
+    if(path.empty() || !std::filesystem::is_regular_file(path, ec))
+        return false;
     const std::filesystem::path rel =
         std::filesystem::path(path).lexically_relative(
             std::filesystem::current_path(ec));
@@ -1195,8 +1276,8 @@ std::string hover_link_at_cursor() {
     if(w.focus >= w.segs.size() || E.cy < 0 ||
        static_cast<size_t>(E.cy) >= w.segs[w.focus].size())
         return {};
-    const int col = cx_to_rx(E.buf().pt.line_text(static_cast<size_t>(E.cy)),
-                             E.cx);
+    const int col =
+        cx_to_rx(E.buf().pt.line_text(static_cast<size_t>(E.cy)), E.cx);
     const HoverSeg* first = nullptr;
     for(const HoverSeg& s : w.segs[w.focus][static_cast<size_t>(E.cy)]) {
         if(s.url.empty()) continue;
@@ -1213,7 +1294,8 @@ bool hover_key(int c) {
     HoverWin& w = g_hw;
     if(!w.id || !w.focused || w.panes.empty()) return false;
     const size_t np = w.panes.size();
-    const bool nv = E.mode == EditorMode::NORMAL || E.mode == EditorMode::VISUAL;
+    const bool nv =
+        E.mode == EditorMode::NORMAL || E.mode == EditorMode::VISUAL;
 
     if(w.cw) {
         w.cw = false;  // always cleared, hit or miss
@@ -1280,8 +1362,8 @@ void hover_dismiss() {
 void hover_tick() {
     if(!g_hw.id) return;
     // the pane text is read-only: insert and replace would only refuse keys
-    if(g_hw.focused && (E.mode == EditorMode::INSERT ||
-                        E.mode == EditorMode::REPLACE)) {
+    if(g_hw.focused &&
+       (E.mode == EditorMode::INSERT || E.mode == EditorMode::REPLACE)) {
         set_mode(EditorMode::NORMAL);
     }
     hover_sync();
@@ -1316,14 +1398,10 @@ static void hover_present(std::vector<MdRow> lines, const std::string& raw) {
     Style code = base, head = base, bul = base, quo = base;
     style_patch(bul, md_style(MdRole::Bullet));
     style_patch(quo, md_style(MdRole::Quote));
-    style_patch(code,
-                theme_ui("ui.hover.code", md_style(MdRole::Code)));
-    style_patch(head,
-                theme_ui("ui.hover.heading",
-                         md_style(MdRole::Heading)));
+    style_patch(code, theme_ui("ui.hover.code", md_style(MdRole::Code)));
+    style_patch(head, theme_ui("ui.hover.heading", md_style(MdRole::Heading)));
     Style link = base;
-    style_patch(link,
-                theme_ui("ui.hover.link", md_style(MdRole::Link)));
+    style_patch(link, theme_ui("ui.hover.link", md_style(MdRole::Link)));
     Style ring = theme_ui("ui.hover.focus", Style{.fg = 0x89b4fa});
     ring.bg = base.bg;
 
@@ -1376,10 +1454,10 @@ static MdRow num_row(const num::Row& r, size_t label_w) {
     const size_t n = r.value.size();
     const auto sp = syntax_highlight("cpp", std::string(kPre) + r.value + ";");
     size_t pos = 0;
-    const auto text = [&](size_t a, size_t b, MdTone t,
-                          std::optional<Style> st) {
-        row.segs.push_back({r.value.substr(a, b - a), t, std::move(st)});
-    };
+    const auto text =
+        [&](size_t a, size_t b, MdTone t, std::optional<Style> st) {
+            row.segs.push_back({r.value.substr(a, b - a), t, std::move(st)});
+        };
     if(sp) {
         for(const Span& s : *sp) {
             if(s.end <= kPre.size() || s.start >= kPre.size() + n) continue;
@@ -1417,9 +1495,8 @@ void hover_show() {
         return;
     }
     // a number under the cursor: only its conversions, no LSP round trip
-    const auto rows = num::describe(E.buf().pt.line_text(E.cy),
-                                    static_cast<size_t>(E.cx),
-                                    opts.numformats);
+    const auto rows = num::describe(
+        E.buf().pt.line_text(E.cy), static_cast<size_t>(E.cx), opts.numformats);
     if(!rows.empty()) {
         hover_num(rows);
         return;
@@ -1434,11 +1511,12 @@ void hover_show() {
     lsp_request(
         doc->server,
         "textDocument/hover",
-        Json::obj(
-            {{"textDocument", Json::obj({{"uri", doc->uri}})},
-             {"position",
-              Json::obj({{"line", b.pt.line_of(cur)},
-                         {"character", lsp_col(b.pt, cur, doc->utf16)}})}}),
+        Json::obj({
+            {"textDocument", Json::obj({{"uri", doc->uri}})            },
+            {"position",
+             Json::obj({{"line", b.pt.line_of(cur)},
+                        {"character", lsp_col(b.pt, cur, doc->utf16)}})}
+    }),
         [buf = &b, rev = b.pt.revision()](const Json& result,
                                           const Json& error) {
             if(buf != &E.buf() || buf->pt.revision() != rev) return;
@@ -1452,9 +1530,10 @@ void hover_show() {
             if(c.is_array())
                 for(const Json& e : c.items()) text += doc_text(e) + "\n\n";
             else text = doc_text(c);
-            auto lines = md_float_layout(
-                text, std::max(16, std::min(72, E.term_cols - 8)),
-                kHoverMaxRows);
+            auto lines =
+                md_float_layout(text,
+                                std::max(16, std::min(72, E.term_cols - 8)),
+                                kHoverMaxRows);
             if(lines.empty()) {
                 editor_set_status_message("hover: nothing here");
                 return;
@@ -1475,7 +1554,8 @@ void completion_post_key(int c) {
     }
     Buffer& b = E.buf();
     const auto doc = lsp_sync_doc(b);
-    if(!doc || !supports(doc->server)) return;
+    const bool lsp = doc && supports(doc->server);
+    if(!lsp && !completion_local_applies(b)) return;
     const PieceTable& pt = b.pt;
     const size_t cur = cursor_offset();
     const size_t ws = word_start_at(pt, cur);
@@ -1494,33 +1574,38 @@ void completion_post_key(int c) {
         }
     }
     if(c == CTRL_KEY('n')) return schedule(1);
-    if(ascii && is_trigger(doc->server, c))
+    if(ascii && lsp && is_trigger(doc->server, c))
         return schedule(2, std::string(1, static_cast<char>(c)));
+    if(typed_word && g_rid && ws == g_rword && pt.line_of(cur) == g_rline)
+        return;  // a reply for this word is already on its way
     if(typed_word && cur - ws >= kMinPrefix) return schedule(1);
     g_trace = std::format("key {}: no request (prefix {} < {} or not a word "
-                          "key)\n", c, cur - ws, kMinPrefix);
+                          "key)\n",
+                          c,
+                          cur - ws,
+                          kMinPrefix);
     cancel_pending();
 }
 
 void completion_register_commands() {
-    command_add({.name = "CompletionLast",
-                 .desc = "Show the last accepted LSP completion",
-                 .nargs = Nargs::None,
-                 .run = [](const CmdLine&) {
-                     buffer_show_text(
-                         "[completion]",
-                         (g_last.empty() ? std::string("nothing accepted yet\n")
-                                         : g_last) +
-                             "\n-- last request --\n" +
-                             (g_trace.empty() ? std::string("none yet\n")
-                                              : g_trace));
-                 }});
+    command_add(
+        {.name = "CompletionLast",
+         .desc = "Show the last accepted LSP completion",
+         .nargs = Nargs::None,
+         .run = [](const CmdLine&) {
+             buffer_show_text(
+                 "[completion]",
+                 (g_last.empty() ? std::string("nothing accepted yet\n")
+                                 : g_last) +
+                     "\n-- last request --\n" +
+                     (g_trace.empty() ? std::string("none yet\n") : g_trace));
+         }});
     command_add({.name = "HoverLast",
                  .desc = "Show the raw text of the last LSP hover",
                  .nargs = Nargs::None,
                  .run = [](const CmdLine&) {
-                     buffer_show_text(
-                         "[hover]",
-                         g_hover_raw.empty() ? "no hover yet\n" : g_hover_raw);
+                     buffer_show_text("[hover]",
+                                      g_hover_raw.empty() ? "no hover yet\n"
+                                                          : g_hover_raw);
                  }});
 }

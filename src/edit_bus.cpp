@@ -70,10 +70,6 @@ EditEvent make_event(const PieceTable& pt, const TextEdit& e, Origin o) {
             p(e.start_pt),
             p(e.old_end_pt),
             p(e.new_end_pt),
-            {static_cast<uint32_t>(e.start_pt.line),
-             static_cast<uint32_t>(e.start_u16)},
-            {static_cast<uint32_t>(e.old_end_pt.line),
-             static_cast<uint32_t>(e.old_end_u16)},
             pt.revision(),
             o,
             &pt};

@@ -35,14 +35,6 @@
 namespace {
 PieceTable& pt() { return E.buf().pt; }
 
-size_t offset_of(lua_Integer line, lua_Integer col) {
-    const size_t l = static_cast<size_t>(line - 1);
-    const size_t ls = pt().line_start(l);
-    const size_t want =
-        ls + static_cast<size_t>(std::max<lua_Integer>(col - 1, 0));
-    return std::min(want, pt().line_end(l));
-}
-
 void settle_cursor() {
     E.cy = std::clamp(E.cy, 0, E.num_rows() - 1);
     if(!insertish(E.mode))
@@ -169,7 +161,7 @@ int l_text(lua_State* L) {
                       c2 = luaL_checkinteger(L, 4);
     luaL_argcheck(L, l1 >= 1 && l1 <= E.num_rows(), 1, "line out of range");
     luaL_argcheck(L, l2 >= 1 && l2 <= E.num_rows(), 3, "line out of range");
-    const size_t a = offset_of(l1, c1), b = offset_of(l2, c2);
+    const size_t a = script_offset_of(l1, c1), b = script_offset_of(l2, c2);
     luaL_argcheck(L, b >= a, 3, "range ends before it starts");
     const std::string s = pt().text(a, b - a);
     lua_pushlstring(L, s.data(), s.size());
@@ -224,11 +216,6 @@ int l_selection(lua_State* L) {
     return 1;
 }
 
-int l_tick(lua_State* L) {
-    lua_pushinteger(L, static_cast<lua_Integer>(pt().revision()));
-    return 1;
-}
-
 const luaL_Reg kBuf[] = {{"line", l_line},
                          {"line_count", l_line_count},
                          {"lines", l_lines},
@@ -266,4 +253,12 @@ void script_open_buf() {
     script_register("buf", kBuf);
     script_register("cursor", kCursor);
     script_register(nullptr, kTop);
+}
+
+size_t script_offset_of(lua_Integer line, lua_Integer col) {
+    PieceTable& pt = E.buf().pt;
+    const size_t l = static_cast<size_t>(line - 1);
+    const size_t ls = pt.line_start(l);
+    const size_t want = ls + static_cast<size_t>(std::max<lua_Integer>(col - 1, 0));
+    return std::min(want, pt.line_end(l));
 }

@@ -18,6 +18,7 @@
 #pragma once
 
 #include <cstddef>
+#include <string>
 #include <string_view>
 
 bool is_ctl(char32_t cp);
@@ -28,3 +29,4 @@ int snap_cx(std::string_view line, int cx); // snap a byte offset to a char star
 int cx_to_rx(std::string_view line, int cx);
 int rx_to_cx(std::string_view line, int rx);
 int text_width(std::string_view s);
+std::string clip_cells(std::string_view s, int w);  // longest prefix that fits w cells

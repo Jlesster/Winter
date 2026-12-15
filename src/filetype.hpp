@@ -16,6 +16,7 @@
  */
 
 #pragma once
+#include <cstddef>
 #include <string>
 #include <string_view>
 
@@ -31,6 +32,11 @@
 //   5. data synced from GitHub linguist
 //   6. content: a vim modeline, the shebang (#!/usr/bin/env -S bash) and a few
 //      shell/tmux-only constructs
+//   7. linguist's heuristics.yml for an extension several languages share
+//      (.h -> C / C++ / Objective-C by what the file contains)
+//   8. last resort for an unclaimed file: parse its start with the installed
+//      config-style grammars (nginx, toml, ini, yaml, ...) and take one that
+//      accepts it cleanly
 // Every name rule also sees the file name with a /nix/store/<hash>- prefix and
 // a trailing .local/.bak/... removed, and a symlink is followed when the link
 // itself matched nothing, so home-manager and stow managed dotfiles resolve.
@@ -38,6 +44,10 @@
 // installed grammar (zsh -> bash) so a missing parser never costs highlighting
 // when a close one is available.
 namespace ft {
+
+// How much of a file's start callers should pass as `head`; the content rules
+// (modeline, shebang, heuristics, parse probe) look at nothing past it.
+inline constexpr size_t kHeadBytes = 8192;
 
 // Language for a file, or {}. `head` is the start of the file (a few hundred
 // bytes is plenty) and may be empty. The view stays valid for the life of the
@@ -56,6 +66,13 @@ Resolved resolve(std::string_view path, std::string_view head = {});
 // One line saying what was decided and by which rule, for :ft, e.g.
 // "tmux via directory 'tmux'; parser: tmux".
 std::string explain(std::string_view path, std::string_view head = {});
+
+// A narrower kind of the detected language, or {}: "jsonl" for foo.jsonl
+// (detect() still says "json", so highlighting and servers are unchanged).
+std::string_view subtype(std::string_view path);
+
+// Aliases only, no grammar fallback ("jsonc" -> "json", "ndjson" -> "jsonl").
+std::string canonical(std::string name);
 
 // Canonical language for a user/markdown-fence name ("sh", "c++", "jsonc").
 std::string normalize(std::string name);

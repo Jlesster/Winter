@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -38,15 +39,14 @@ void lsp_sync_detach(Buffer& b);
 std::optional<int> lsp_sync_version(Buffer& b);
 void lsp_sync_saved(Buffer& b);
 void lsp_sync_tick();
-void lsp_sync_flush();
 std::optional<LspDoc> lsp_sync_doc(Buffer& b, bool flush_pending = false);
 // Show the server a copy of the document without these [start, end) byte
 // ranges (ascending, not overlapping), for a request that must not see them.
 // The real text goes back on the next lsp_sync_doc(b, true) / flush. Returns
 // the document like lsp_sync_doc; the ranges are not masked if they are not
 // valid or the server takes no changes (lsp_sync_masked says which).
-std::optional<LspDoc> lsp_sync_mask(
-    Buffer& b, const std::vector<std::pair<size_t, size_t>>& ranges);
+std::optional<LspDoc>
+lsp_sync_mask(Buffer& b, const std::vector<std::pair<size_t, size_t>>& ranges);
 bool lsp_sync_masked(Buffer& b);
 std::string lsp_sync_semantic_report(Buffer& b);
 bool lsp_sync_semantic_debug(Buffer& b);
@@ -69,3 +69,7 @@ std::string lsp_sync_server_start(std::string_view name);
 std::string lsp_sync_server_stop(std::string_view name);
 std::string lsp_sync_server_restart(std::string_view name);
 std::string lsp_sync_server_report();
+std::string lsp_sync_server_state(std::string_view name);
+void lsp_sync_on_state(std::function<void()> fn);
+// Per running or dead instance: state, root, stderr tail. "" if never started.
+std::string lsp_sync_server_log(std::string_view name);

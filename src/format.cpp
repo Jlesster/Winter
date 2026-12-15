@@ -29,6 +29,7 @@
 #include "bufedit.hpp"
 #include "command.hpp"
 #include "editor.hpp"
+#include "filetype.hpp"
 #include "format_run.hpp"
 #include "json.hpp"
 #include "loop.hpp"
@@ -37,6 +38,7 @@
 #include "lsp_sync.hpp"
 #include "options.hpp"
 #include "script_internal.hpp"
+#include "strutil.hpp"
 #include "syntax.hpp"
 
 namespace fs = std::filesystem;
@@ -63,18 +65,24 @@ using V = std::vector<std::string>;
 void load_builtins() {
     g_fmt = {
         {"stylua",
-         {V{"stylua", "--search-parent-directories", "--stdin-filepath",
-            "$FILENAME", "-"}}},
-        {"prettier", {V{"prettier", "--stdin-filepath", "$FILENAME"}}},
-        {"prettierd", {V{"prettierd", "$FILENAME"}}},
-        {"clang-format", {V{"clang-format", "--assume-filename=$FILENAME"}}},
-        {"rustfmt", {V{"rustfmt", "--edition", "2021"}}},
-        {"gofmt", {V{"gofmt"}}},
-        {"goimports", {V{"goimports"}}},
-        {"black", {V{"black", "-q", "-"}}},
-        {"shfmt", {V{"shfmt", "-filename", "$FILENAME"}}},
-        {"google-java-format", {V{"google-java-format", "-"}}},
+         {V{"stylua",
+            "--search-parent-directories",
+            "--stdin-filepath",
+            "$FILENAME",
+            "-"}}                                                                },
+        {"prettier",           {V{"prettier", "--stdin-filepath", "$FILENAME"}}  },
+        {"prettierd",          {V{"prettierd", "$FILENAME"}}                     },
+        {"clang-format",       {V{"clang-format", "--assume-filename=$FILENAME"}}},
+        {"rustfmt",            {V{"rustfmt", "--edition", "2021"}}               },
+        {"gofmt",              {V{"gofmt"}}                                      },
+        {"goimports",          {V{"goimports"}}                                  },
+        {"black",              {V{"black", "-q", "-"}}                           },
+        {"shfmt",              {V{"shfmt", "-filename", "$FILENAME"}}            },
+        {"google-java-format", {V{"google-java-format", "-"}}                    },
+        {"jq",                 {V{"jq", "."}}                                    },
+        {"jq-lines",           {V{"jq", "-c", "."}}                              },
     };
+    g_rules["jsonl"] = {{"jq-lines"}, true};
 }
 
 std::string sub_all(std::string s, const std::string& k, const std::string& v) {
@@ -91,22 +99,7 @@ std::string expand(std::string s, const fs::path& file) {
     return s;
 }
 
-bool have_exe(const std::string& prog) {
-    if(prog.find('/') != std::string::npos)
-        return access(prog.c_str(), X_OK) == 0;
-    const char* path = std::getenv("PATH");
-    if(!path) return false;
-    const std::string p = path;
-    for(size_t i = 0; i <= p.size();) {
-        size_t e = p.find(':', i);
-        if(e == std::string::npos) e = p.size();
-        const std::string dir = p.substr(i, e - i);
-        if(!dir.empty() && access((dir + "/" + prog).c_str(), X_OK) == 0)
-            return true;
-        i = e + 1;
-    }
-    return false;
-}
+using strutil::have_exe;
 
 bool lsp_can(Buffer& b) {
     const auto d = lsp_sync_doc(b);
@@ -128,7 +121,8 @@ struct Plan {
 };
 
 Plan make_plan(Buffer& b) {
-    const std::string lang(Syntax::detect(b.filename));
+    const std::string_view sub = ft::subtype(b.filename);
+    const std::string lang(sub.empty() ? Syntax::detect(b.filename) : sub);
     const std::string ext = fs::path(b.filename).extension().string();
     for(const std::string& key : {lang, ext}) {
         if(key.empty()) continue;
@@ -163,27 +157,29 @@ std::string lsp_format(Buffer& b, int timeout_ms) {
         Json result, error;
     };
     const auto st = std::make_shared<St>();
-    lsp_request(
-        doc->server,
-        "textDocument/formatting",
-        Json::obj({{"textDocument", Json::obj({{"uri", doc->uri}})},
-                   {"options",
-                    Json::obj({{"tabSize", opt_sw()},
-                               {"insertSpaces", opt_et()},
-                               {"trimTrailingWhitespace", true},
-                               {"insertFinalNewline", true}})}}),
-        [st](const Json& r, const Json& e) {
-            st->result = r;
-            st->error = e;
-            st->done = true;
-        });
+    lsp_request(doc->server,
+                "textDocument/formatting",
+                Json::obj({
+                    {"textDocument", Json::obj({{"uri", doc->uri}})},
+                    {"options",
+                     Json::obj({{"tabSize", opt_sw()},
+                                {"insertSpaces", opt_et()},
+                                {"trimTrailingWhitespace", true},
+                                {"insertFinalNewline", true}})     }
+    }),
+                [st](const Json& r, const Json& e) {
+                    st->result = r;
+                    st->error = e;
+                    st->done = true;
+                });
     if(!loop_pump_until([&] { return st->done; }, timeout_ms))
         return "language server timed out";
     if(!st->error.is_null())
         return std::string(st->error["message"].as_str("request failed"));
     if(!st->result.is_array() || st->result.size() == 0) return "";
-    const Json we = Json::obj(
-        {{"changes", Json::obj({{doc->uri, st->result}})}});
+    const Json we = Json::obj({
+        {"changes", Json::obj({{doc->uri, st->result}})}
+    });
     const ApplyResult ar = lsp_apply_workspace_edit(doc->server, we);
     return ar.ok ? "" : ar.error;
 }
@@ -222,14 +218,14 @@ Outcome run_plan(Buffer& b, const Plan& p) {
             std::vector<std::string> argv;
             for(const std::string& a : it->second.cmd)
                 argv.push_back(expand(a, file));
-            FmtOut r = run_formatter(
-                argv, expand(it->second.cwd, file), cur, to);
+            FmtOut r =
+                run_formatter(argv, expand(it->second.cwd, file), cur, to);
             if(!r.ok) {
                 const std::string why = r.code == 127 && !r.timeout
-                    ? "not found"
-                    : first_line(r.err).empty()
-                        ? "exit " + std::to_string(r.code)
-                        : first_line(r.err);
+                                            ? "not found"
+                                        : first_line(r.err).empty()
+                                            ? "exit " + std::to_string(r.code)
+                                            : first_line(r.err);
                 o.error = n + ": " + why;
                 break;
             }
@@ -243,8 +239,7 @@ Outcome run_plan(Buffer& b, const Plan& p) {
         o.used += (o.used.empty() ? "" : "+") + n;
         o.ran = true;
     }
-    if(pending && o.error.empty())
-        buffer_replace_text(b, cur, Origin::User);
+    if(pending && o.error.empty()) buffer_replace_text(b, cur, Origin::User);
     o.changed = b.pt.revision() != rev0;
     return o;
 }
@@ -271,8 +266,7 @@ bool format_buffer(Buffer& b, bool verbose) {
             editor_set_status_message(
                 "format: no formatter for {} (winter.format.setup)",
                 p.label.empty() ? "this file" : p.label);
-        else if(o.changed)
-            editor_set_status_message("formatted ({})", o.used);
+        else if(o.changed) editor_set_status_message("formatted ({})", o.used);
         else editor_set_status_message("already formatted ({})", o.used);
     }
     return o.changed;
@@ -336,12 +330,14 @@ int l_setup(lua_State* L) {
     }
     lua_pop(L, 1);
 
-    lua_getfield(L, 1, "by_ft");  // ft or ".ext" -> {names..., stop_after_first}
+    lua_getfield(
+        L, 1, "by_ft");  // ft or ".ext" -> {names..., stop_after_first}
     if(lua_istable(L, -1)) {
         const int t = lua_gettop(L);
         for(lua_pushnil(L); lua_next(L, t); lua_pop(L, 1)) {
             if(lua_type(L, -2) != LUA_TSTRING) continue;
-            const std::string ft = lua_tostring(L, -2);
+            std::string ft = lua_tostring(L, -2);
+            if(!ft.starts_with('.')) ft = ::ft::canonical(ft);
             Rule r;
             if(lua_istable(L, -1)) {
                 r.names = lua_strings(L, lua_gettop(L), ft.c_str());
@@ -361,8 +357,29 @@ int l_run(lua_State*) {
     return 0;
 }
 
+// winter.format.plan() -> { key = "jsonl", formatters = { "jq-lines" } }
+// What would run on the current buffer, for checking a by_ft table.
+int l_plan(lua_State* L) {
+    const Plan p = make_plan(E.buf());
+    lua_newtable(L);
+    lua_pushstring(L, p.label.c_str());
+    lua_setfield(L, -2, "key");
+    lua_newtable(L);
+    int i = 1;
+    for(const std::string& n : p.names) {
+        lua_pushstring(L, n.c_str());
+        lua_rawseti(L, -2, i++);
+    }
+    lua_setfield(L, -2, "formatters");
+    return 1;
+}
+
 const luaL_Reg kFormat[] = {
-    {"setup", l_setup}, {"run", l_run}, {nullptr, nullptr}};
+    {"setup", l_setup},
+    {"run",   l_run  },
+    {"plan",  l_plan },
+    {nullptr, nullptr}
+};
 
 }  // namespace
 

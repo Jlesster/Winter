@@ -17,6 +17,7 @@
 
 #include "shell.hpp"
 #include <fcntl.h>
+#include <spawn.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -84,4 +85,32 @@ ShellResult shell_run(const std::string& cmd, const std::string* input) {
     while(waitpid(pid, &st, 0) == -1 && errno == EINTR) {}
     r.code = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
     return r;
+}
+
+extern "C" char** environ;
+
+// Hands a web link to the desktop's default handler, detached and without a
+// shell parsing the URL (it travels as $1). Only web and mail links.
+bool open_url(const std::string& url) {
+    const bool ok = url.starts_with("http://") || url.starts_with("https://") ||
+                    url.starts_with("mailto:");
+    if(!ok) return false;
+    const char* argv[] = {"sh",
+                          "-c",
+                          "xdg-open \"$1\" >/dev/null 2>&1 &",
+                          "sh",
+                          url.c_str(),
+                          nullptr};
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
+    pid_t pid = 0;
+    const int rc = posix_spawnp(
+        &pid, "sh", nullptr, &attr, const_cast<char* const*>(argv), environ);
+    posix_spawnattr_destroy(&attr);
+    if(rc != 0) return false;
+    int st = 0;  // the shell backgrounds xdg-open and exits at once
+    while(waitpid(pid, &st, 0) == -1 && errno == EINTR) {
+    }
+    return true;
 }

@@ -18,14 +18,18 @@
 #include "lsp_config.hpp"
 #include <algorithm>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
+#include "src/json.hpp"
 
 namespace {
 struct Entry {
     std::string name;
     Json opts = Json::obj();
     bool enabled = true;
+    bool auto_added = true;
 };
 
 std::vector<Entry> g_servers;
@@ -80,6 +84,7 @@ std::string lsp_configure(std::string_view name, Json opts) {
         e = &g_servers.back();
     }
     e->opts = merge(e->opts, opts);
+    e->auto_added = false;
     if(enabled) e->enabled = *enabled;
     return {};
 }
@@ -100,4 +105,18 @@ Json lsp_resolve(std::string_view name, const Json& builtin) {
     Json r = merge(g_defaults, builtin);
     if(const Entry* e = find(name)) r = merge(r, e->opts);
     return r;
+}
+
+bool lsp_register_auto(std::string_view name) {
+    if(find(name)) return false;
+    Entry e{std::string(name)};
+    e.auto_added = true;
+    g_servers.push_back(std::move(e));
+    return true;
+}
+
+void lsp_unregister_auto(std::string_view name) {
+    std::erase_if(g_servers, [&](const Entry& e) {
+        return e.name == name && e.auto_added;
+    });
 }

@@ -34,14 +34,15 @@ using CapMap = std::unordered_map<const void*, MetaMap>;
 
 std::optional<Cap> cap_kind(std::string_view n) {
     static constexpr std::pair<std::string_view, Cap> t[] = {
-        {"indent.auto", Auto},
-        {"indent.begin", Begin},
-        {"indent.end", End},
+        {"indent.auto",   Auto  },
+        {"indent.begin",  Begin },
+        {"indent.end",    End   },
         {"indent.dedent", Dedent},
         {"indent.branch", Branch},
         {"indent.ignore", Ignore},
-        {"indent.align", Align},
-        {"indent.zero", Zero}};
+        {"indent.align",  Align },
+        {"indent.zero",   Zero  }
+    };
     for(const auto& [k, v] : t)
         if(k == n) return v;
     return std::nullopt;
@@ -60,7 +61,9 @@ size_t lead_bytes(const std::string& s) {
 }  // namespace
 
 std::optional<int> Syntax::indent_for(size_t line) const {
-    if(!_iquery || !_tree || !_pt) return std::nullopt;
+    if(!_adopted || !_tree || !_pt) return std::nullopt;
+    ensure_indents(*_c);
+    if(!_c->iq) return std::nullopt;
     const PieceTable& pt = *_pt;
     const int sw = opt_sw();
     const uint32_t L = static_cast<uint32_t>(line);
@@ -99,16 +102,16 @@ std::optional<int> Syntax::indent_for(size_t line) const {
         TSQueryCursor* qc = ts_query_cursor_new();
         ts_query_cursor_set_byte_range(
             qc, static_cast<uint32_t>(lo), static_cast<uint32_t>(hi));
-        ts_query_cursor_exec(qc, _iquery, root);
+        ts_query_cursor_exec(qc, _c->iq, root);
         TSQueryMatch m;
         while(ts_query_cursor_next_match(qc, &m)) {
-            if(!eval(_ipreds, m)) continue;
+            if(!eval(_c->ipreds, m)) continue;
             MetaMap meta;
-            for(const auto& [k, v] : _imeta[m.pattern_index]) meta[k] = v;
+            for(const auto& [k, v] : _c->imeta[m.pattern_index]) meta[k] = v;
             for(uint16_t i = 0; i < m.capture_count; ++i) {
                 uint32_t n;
                 const char* c = ts_query_capture_name_for_id(
-                    _iquery, m.captures[i].index, &n);
+                    _c->iq, m.captures[i].index, &n);
                 if(const auto k = cap_kind({c, n}))
                     caps[*k][m.captures[i].node.id] = meta;
             }

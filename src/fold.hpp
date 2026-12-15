@@ -31,8 +31,8 @@
 // A closed fold hides lines head+1..end; the head line stays visible.
 
 #include <climits>
-#include <cstdint>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <vector>
@@ -128,9 +128,8 @@ public:
     int next_visible(int line) const;     // first visible line after `line`
     int prev_visible(int line) const;     // -1 when there is none
     int hidden_total() const { return hidden_total_; }
-    int hidden_in(const Span& s) const { return s.end - s.head; }
-    int visible_row(int line) const;      // # of visible lines before it
-    int line_at_row(int row) const;       // inverse; row may pass the end
+    int visible_row(int line) const;  // # of visible lines before it
+    int line_at_row(int row) const;   // inverse; row may pass the end
     int visible_count(int total) const { return total - hidden_total_; }
 
     // ---- misc -------------------------------------------------------------

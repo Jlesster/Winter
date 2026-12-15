@@ -647,8 +647,6 @@ OutId output_current() { return g_cur; }
 
 bool output_visible() { return dock_visible() && !dock_pinned(); }
 
-bool output_focused() { return dock_focused() && !dock_pinned(); }
-
 void output_close() {
     if(!dock_pinned()) dock_close();
 }

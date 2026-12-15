@@ -273,10 +273,6 @@ bool statusline_remove(std::string_view name) {
     return true;
 }
 
-bool statusline_has(std::string_view name) {
-    return comps().find(name) != comps().end();
-}
-
 std::vector<std::string> statusline_names() {
     std::vector<std::string> out;
     for(const auto& [k, v] : comps()) out.push_back(k);

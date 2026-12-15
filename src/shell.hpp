@@ -24,3 +24,7 @@ struct ShellResult {
     bool ok = true;
 };
 ShellResult shell_run(const std::string& cmd, const std::string* input);
+
+// Hands a web or mail link (http://, https://, mailto:) to the desktop's
+// default handler, detached. False if it isn't such a link or can't be run.
+bool open_url(const std::string& url);

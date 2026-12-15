@@ -28,7 +28,6 @@ void dock_show(PanelId id, OutMode m);  // Bottom / Float / Full
 void dock_switch(PanelId id);           // change the panel, keep the pane
 void dock_close();
 void dock_focus(bool on);
-void dock_toggle();
 bool dock_visible();
 bool dock_focused();
 bool dock_raw();  // focused && active->raw_keys()

@@ -21,6 +21,8 @@
 #include "events.hpp"
 #include "job.hpp"
 #include "loop.hpp"
+#include "overlay.hpp"
+#include "script.hpp"
 
 #include <asm-generic/ioctls.h>
 #include <errno.h>
@@ -57,10 +59,13 @@ void on_winch(int) {
     loop_wake();
 }  // only touch the flag in here
 
+constexpr int kEscWaitMs = 5;
+
 bool next_byte(char& b, int ms = 50) {
     pollfd p{STDIN_FILENO, POLLIN, 0};
     int r;
-    while((r = poll(&p, 1, ms)) < 0 && errno == EINTR) {}
+    while((r = poll(&p, 1, ms)) < 0 && errno == EINTR) {
+    }
     return r > 0 && read(STDIN_FILENO, &b, 1) == 1;
 }
 
@@ -72,7 +77,8 @@ void read_paste() {
     pollfd p{STDIN_FILENO, POLLIN, 0};
     for(;;) {
         int r;
-        while((r = poll(&p, 1, 1000)) < 0 && errno == EINTR) {}
+        while((r = poll(&p, 1, 1000)) < 0 && errno == EINTR) {
+        }
         if(r <= 0) return;
         const ssize_t n = read(STDIN_FILENO, buf, sizeof buf);
         if(n <= 0) return;
@@ -116,9 +122,11 @@ void resize_ack() { g_resized = 0; }
 
 void editor_quit() {
     events_emit("quit");
+    overlay_close_all();  // float on_close callbacks, Lua still alive
     buffer_remember_cursor();
     job_kill_all();
     pty_kill_all();
+    script_shutdown();  // __gc handlers, then g_L = nullptr
     trux::ansi::leave_alt_screen();
     write(STDOUT_FILENO, "\x1b[2J", 4);
     write(STDOUT_FILENO, "\x1b[H", 3);
@@ -185,7 +193,7 @@ int read_key(bool want_mods, int timeout_ms) {
     }
     if(c != '\x1b') return static_cast<unsigned char>(c);
     char b;
-    if(!next_byte(b)) return '\x1b';
+    if(!next_byte(b, kEscWaitMs)) return '\x1b';
     if(b == 'O') {
         if(!next_byte(b)) return '\x1b';
         switch(b) {

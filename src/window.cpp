@@ -80,12 +80,6 @@ Win* first_leaf(Node* n) {
     return n->w.get();
 }
 
-double sum_weight(const Node* n) {
-    double s = 0;
-    for(const double w : n->weight) s += w;
-    return s;
-}
-
 std::vector<int> distribute(int avail, const std::vector<double>& w,
                             int minsz) {
     const size_t n = w.size();

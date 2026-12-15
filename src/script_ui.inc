@@ -151,7 +151,7 @@ void read_comp_opts(lua_State* L, int t, int& prio, Style& dflt) {
 int l_sl_component(lua_State* L) {
     const char* name = luaL_checkstring(L, 1);
     luaL_checktype(L, 2, LUA_TFUNCTION);
-    const int t = table_arg(L, 3);
+    const int t = lua_table_arg(L, 3);
     int prio = 50;
     Style dflt = kChip;
     read_comp_opts(L, t, prio, dflt);
@@ -426,7 +426,7 @@ LuaFn fn_field(lua_State* L, int t, const char* key) {
 int l_job_start(lua_State* L) {
     size_t n;
     const char* cmd = luaL_checklstring(L, 1, &n);
-    const int t = table_arg(L, 2);
+    const int t = lua_table_arg(L, 2);
     JobId id = 0;
     {
         JobSpec spec;
@@ -747,7 +747,7 @@ int l_picker_diagnostics(lua_State* L) {
 // on_choice(item, index) -- or on_choice(nil) when cancelled. nvim-style.
 int l_ui_select(lua_State* L) {
     luaL_checktype(L, 1, LUA_TTABLE);
-    const int t = table_arg(L, 2);
+    const int t = lua_table_arg(L, 2);
     luaL_checktype(L, 3, LUA_TFUNCTION);
     bool ok = true;
     {

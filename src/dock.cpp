@@ -64,7 +64,6 @@ PanelId g_next = 1;
 PanelId g_active = 0;
 bool g_dock = false;
 bool g_focus = false;
-OutMode g_last = OutMode::Bottom;  // where dock_toggle reopens
 OverlayId g_float = 0;
 int g_float_w = 0, g_float_h = 0;
 int g_dock_rows = 0;
@@ -171,7 +170,6 @@ void dock_show(PanelId id, OutMode m) {
     if(!slot(id)) return;
     if(m == OutMode::Full) return dock_close();
     g_active = id;
-    g_last = m;
     if(m == OutMode::Bottom) {
         close_float();
         g_dock = true;
@@ -198,11 +196,6 @@ void dock_close() {
 void dock_focus(bool on) {
     g_focus = on && visible();
     notify();
-}
-
-void dock_toggle() {
-    if(visible()) return dock_close();
-    if(g_active) dock_show(g_active, g_last);
 }
 
 bool dock_visible() { return visible(); }

@@ -279,7 +279,10 @@ int l_tree_icons(lua_State* L) {
     }
     return 0;
 }
-const luaL_Reg kTreeLua[] = {{"icons", l_tree_icons}, {nullptr, nullptr}};
+const luaL_Reg kTreeLua[] = {
+    {"icons", l_tree_icons},
+    {nullptr, nullptr     }
+};
 
 int l_print(lua_State* L) {
     const int n = lua_gettop(L);
@@ -287,6 +290,28 @@ int l_print(lua_State* L) {
     lua_insert(L, 1);
     lua_call(L, n, 1);
     editor_set_status_message("{}", lua_tostring(L, -1));
+    return 0;
+}
+
+int lsp_index(lua_State* L) {
+    if(lua_type(L, 2) == LUA_TSTRING &&
+       std::string_view(lua_tostring(L, 2)) == "auto_enable") {
+        const auto v = get_option("lsp_auto_enable");
+        lua_pushboolean(L, v && *v == "true");
+        return 1;
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
+int lsp_newindex(lua_State* L) {
+    if(lua_type(L, 2) == LUA_TSTRING &&
+       std::string_view(lua_tostring(L, 2)) == "auto_enable") {
+        luaL_checktype(L, 3, LUA_TBOOLEAN);
+        set_option("lsp_auto_enable", lua_toboolean(L, 3) ? "true" : "false");
+        return 0;
+    }
+    lua_rawset(L, 1);
     return 0;
 }
 
@@ -370,7 +395,7 @@ int l_theme_set(lua_State* L) {
         theme_unset(group);
         return 0;
     }
-    const int t = table_arg(L, 2);
+    const int t = lua_table_arg(L, 2);
     bool bad = false;
     const Style st = read_style(L, t, &bad);
     if(bad)
@@ -638,41 +663,70 @@ int l_plugin_disable(lua_State* L) {
 }
 
 const luaL_Reg kPlugin[] = {
-    {"list", l_plugin_list}, {"disable", l_plugin_disable}, {nullptr, nullptr}};
+    {"list",    l_plugin_list   },
+    {"disable", l_plugin_disable},
+    {nullptr,   nullptr         }
+};
 
-const luaL_Reg kBuf[] = {{"replace", l_replace}, {nullptr, nullptr}};
+const luaL_Reg kBuf[] = {
+    {"replace", l_replace},
+    {nullptr,   nullptr  }
+};
 const luaL_Reg kUi[] = {
-    {"input", l_input}, {"status", l_status}, {nullptr, nullptr}};
-const luaL_Reg kFloat[] = {{"open", l_float},
-                           {"put", l_float_put},
-                           {"clear", l_float_clear},
-                           {"close", l_float_close},
-                           {"cursor", l_float_cursor},
-                           {nullptr, nullptr}};
-const luaL_Reg kDeco[] = {{"ns", l_ns},
-                          {"span", l_span},
-                          {"eol", l_eol},
-                          {"clear", l_clear_ns},
-                          {nullptr, nullptr}};
-const luaL_Reg kLsp[] = {{"setup", l_lsp},
-                         {"goto", l_lsp_goto},
-                         {"switch_source_header", l_lsp_switch},
-                         {"code_action", l_lsp_code_action},
-                         {nullptr, nullptr}};
-const luaL_Reg kFold[] = {{"setup", l_fold_setup}, {nullptr, nullptr}};
+    {"input",  l_input },
+    {"status", l_status},
+    {nullptr,  nullptr }
+};
+const luaL_Reg kFloat[] = {
+    {"open",   l_float       },
+    {"put",    l_float_put   },
+    {"clear",  l_float_clear },
+    {"close",  l_float_close },
+    {"cursor", l_float_cursor},
+    {nullptr,  nullptr       }
+};
+const luaL_Reg kDeco[] = {
+    {"ns",    l_ns      },
+    {"span",  l_span    },
+    {"eol",   l_eol     },
+    {"clear", l_clear_ns},
+    {nullptr, nullptr   }
+};
+const luaL_Reg kLsp[] = {
+    {"setup",                l_lsp            },
+    {"goto",                 l_lsp_goto       },
+    {"switch_source_header", l_lsp_switch     },
+    {"code_action",          l_lsp_code_action},
+    {nullptr,                nullptr          }
+};
+const luaL_Reg kFold[] = {
+    {"setup", l_fold_setup},
+    {nullptr, nullptr     }
+};
 const luaL_Reg kJump[] = {
-    {"older", l_jump_older}, {"newer", l_jump_newer}, {nullptr, nullptr}};
+    {"older", l_jump_older},
+    {"newer", l_jump_newer},
+    {nullptr, nullptr     }
+};
 const luaL_Reg kSnippet[] = {
-    {"expand", l_snippet}, {"add", l_snippet_add}, {nullptr, nullptr}};
-const luaL_Reg kLang[] = {{"comment", l_comment}, {nullptr, nullptr}};
-const luaL_Reg kTheme[] = {{"set", l_theme_set},
-                           {"apply", l_theme_apply},
-                           {"get", l_theme_get},
-                           {"reset", l_theme_reset},
-                           {"rainbow", l_theme_rainbow},
-                           {"groups", l_theme_groups},
-                           {"link", l_theme_link},
-                           {nullptr, nullptr}};
+    {"expand", l_snippet    },
+    {"add",    l_snippet_add},
+    {nullptr,  nullptr      }
+};
+const luaL_Reg kLang[] = {
+    {"comment", l_comment},
+    {nullptr,   nullptr  }
+};
+const luaL_Reg kTheme[] = {
+    {"set",     l_theme_set    },
+    {"apply",   l_theme_apply  },
+    {"get",     l_theme_get    },
+    {"reset",   l_theme_reset  },
+    {"rainbow", l_theme_rainbow},
+    {"groups",  l_theme_groups },
+    {"link",    l_theme_link   },
+    {nullptr,   nullptr        }
+};
 
 }  // namespace
 
@@ -713,6 +767,15 @@ bool script_init() {
     script_register("float", kFloat);
     script_register("deco", kDeco);
     script_register("lsp", kLsp);
+    lua_getglobal(g_L, "winter");
+    lua_getfield(g_L, -1, "lsp");
+    lua_newtable(g_L);
+    lua_pushcfunction(g_L, lsp_index);
+    lua_setfield(g_L, -2, "__index");
+    lua_pushcfunction(g_L, lsp_newindex);
+    lua_setfield(g_L, -2, "__newindex");
+    lua_setmetatable(g_L, -2);
+    lua_pop(g_L, 2);  // winter.lsp and winter
     script_register("plugin", kPlugin);
     script_register("jump", kJump);
     script_register("fold", kFold);

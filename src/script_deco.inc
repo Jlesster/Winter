@@ -39,14 +39,6 @@ int opt_int(lua_State* L, int t, const char* key, int dflt) {
     return v;
 }
 
-bool opt_bool(lua_State* L, int t, const char* key, bool dflt) {
-    if(!t) return dflt;
-    lua_getfield(L, t, key);
-    const bool v = lua_isnil(L, -1) ? dflt : lua_toboolean(L, -1) != 0;
-    lua_pop(L, 1);
-    return v;
-}
-
 // 0xRRGGBB or "#rrggbb"; anything else (or missing) leaves the colour alone.
 // A malformed string sets *bad so the caller can raise after cleaning up.
 uint32_t opt_color(lua_State* L, int t, const char* key, bool* bad) {
@@ -73,30 +65,15 @@ Style read_style(lua_State* L, int t, bool* bad) {
     st.bg = opt_color(L, t, "bg", bad);
     st.ul = opt_color(L, t, "ul", bad);
     uint16_t a = 0;
-    if(opt_bool(L, t, "bold", false)) a |= ATTR_BOLD;
-    if(opt_bool(L, t, "dim", false)) a |= ATTR_DIM;
-    if(opt_bool(L, t, "italic", false)) a |= ATTR_ITALIC;
-    if(opt_bool(L, t, "underline", false)) a |= ATTR_UNDERLINE;
-    if(opt_bool(L, t, "undercurl", false)) a |= ATTR_UNDERCURL;
-    if(opt_bool(L, t, "reverse", false)) a |= ATTR_REVERSE;
-    if(opt_bool(L, t, "strikethrough", false)) a |= ATTR_STRIKE;
+    if(lua_opt_bool(L, t, "bold", false)) a |= ATTR_BOLD;
+    if(lua_opt_bool(L, t, "dim", false)) a |= ATTR_DIM;
+    if(lua_opt_bool(L, t, "italic", false)) a |= ATTR_ITALIC;
+    if(lua_opt_bool(L, t, "underline", false)) a |= ATTR_UNDERLINE;
+    if(lua_opt_bool(L, t, "undercurl", false)) a |= ATTR_UNDERCURL;
+    if(lua_opt_bool(L, t, "reverse", false)) a |= ATTR_REVERSE;
+    if(lua_opt_bool(L, t, "strikethrough", false)) a |= ATTR_STRIKE;
     st.attrs = a;
     return st;
-}
-
-int table_arg(lua_State* L, int i) {  // optional table: its index, or 0
-    if(lua_isnoneornil(L, i)) return 0;
-    luaL_checktype(L, i, LUA_TTABLE);
-    return lua_absindex(L, i);
-}
-
-// 1-based line and byte column to an offset, clamped into the line
-size_t offset_of(lua_Integer line, lua_Integer col) {
-    PieceTable& pt = E.buf().pt;
-    const size_t l = static_cast<size_t>(line - 1);
-    const size_t ls = pt.line_start(l);
-    const size_t want = ls + static_cast<size_t>(std::max<lua_Integer>(col - 1, 0));
-    return std::min(want, pt.line_end(l));
 }
 
 int l_ns(lua_State* L) {
@@ -114,7 +91,7 @@ int l_eol(lua_State* L) {
     const lua_Integer line = luaL_checkinteger(L, 2);
     size_t n;
     const char* text = luaL_checklstring(L, 3, &n);
-    const int t = table_arg(L, 4);
+    const int t = lua_table_arg(L, 4);
     luaL_argcheck(L, line >= 1 && line <= E.num_rows(), 2, "line out of range");
     bool bad = false;
     const Style st = read_style(L, t, &bad);
@@ -136,7 +113,7 @@ int l_span(lua_State* L) {
     const lua_Integer ns = luaL_checkinteger(L, 1);
     const lua_Integer l1 = luaL_checkinteger(L, 2), c1 = luaL_checkinteger(L, 3);
     const lua_Integer l2 = luaL_checkinteger(L, 4), c2 = luaL_checkinteger(L, 5);
-    const int t = table_arg(L, 6);
+    const int t = lua_table_arg(L, 6);
     luaL_argcheck(L, l1 >= 1 && l1 <= E.num_rows(), 2, "line out of range");
     luaL_argcheck(L, l2 >= 1 && l2 <= E.num_rows(), 4, "line out of range");
     bool bad = false;
@@ -144,7 +121,7 @@ int l_span(lua_State* L) {
     const int prio = opt_int(L, t, "prio", 0);
     if(bad) return luaL_argerror(L, 6, "colors are 0xRRGGBB or \"#rrggbb\"");
     E.buf().sync_anchors();
-    const size_t a = offset_of(l1, c1), b = offset_of(l2, c2);
+    const size_t a = script_offset_of(l1, c1), b = script_offset_of(l2, c2);
     luaL_argcheck(L, b >= a, 4, "range ends before it starts");
     if(b > a)
         E.buf().decos.add_span({.start = a,
@@ -185,16 +162,6 @@ struct FloatRefs {
     }
 };
 
-int text_width(std::string_view s) {
-    int w = 0;
-    for(size_t i = 0; i < s.size();) {
-        const Decoded d = utf8_decode(s, i);
-        i += d.len;
-        w += cell_width(d.cp, 0);
-    }
-    return w;
-}
-
 // winter.float{ at="cursor"|"screen", x=, y=, w=, h=, z=, cover_bars=,
 //               dismiss_on_move=, esc_closes=, visible=,
 //               lines={...}, style={...},
@@ -218,10 +185,10 @@ int l_float(lua_State* L) {
         spec.x = opt_int(L, 1, "x", 0);
         spec.y = opt_int(L, 1, "y", spec.at == OverlaySpec::At::Cursor ? 1 : 0);
         spec.z = opt_int(L, 1, "z", 0);
-        spec.cover_bars = opt_bool(L, 1, "cover_bars", false);
-        spec.dismiss_on_move = opt_bool(L, 1, "dismiss_on_move", true);
-        spec.esc_closes = opt_bool(L, 1, "esc_closes", true);
-        spec.visible = opt_bool(L, 1, "visible", true);
+        spec.cover_bars = lua_opt_bool(L, 1, "cover_bars", false);
+        spec.dismiss_on_move = lua_opt_bool(L, 1, "dismiss_on_move", true);
+        spec.esc_closes = lua_opt_bool(L, 1, "esc_closes", true);
+        spec.visible = lua_opt_bool(L, 1, "visible", true);
 
         Style st;
         lua_getfield(L, 1, "style");
@@ -237,7 +204,7 @@ int l_float(lua_State* L) {
             if(!spec.border) err = "float: border is rounded|straight|double|block";
         }
         lua_pop(L, 1);
-        spec.modal = opt_bool(L, 1, "modal", false);
+        spec.modal = lua_opt_bool(L, 1, "modal", false);
         lua_getfield(L, 1, "pass");
         if(lua_istable(L, -1)) {
             spec.pass.clear();
@@ -343,7 +310,7 @@ int l_float_put(lua_State* L) {
     const int y = static_cast<int>(luaL_checkinteger(L, 3));
     size_t n;
     const char* s = luaL_checklstring(L, 4, &n);
-    const int t = table_arg(L, 5);
+    const int t = lua_table_arg(L, 5);
     bool bad = false;
     const Style st = read_style(L, t, &bad);
     if(bad) return luaL_argerror(L, 5, "colors are 0xRRGGBB or \"#rrggbb\"");
@@ -361,7 +328,7 @@ int l_float_cursor(lua_State* L) {
 // winter.float_clear(id [, style]): blank the float with a background
 int l_float_clear(lua_State* L) {
     const OverlayId id = static_cast<OverlayId>(luaL_checkinteger(L, 1));
-    const int t = table_arg(L, 2);
+    const int t = lua_table_arg(L, 2);
     bool bad = false;
     const Style st = read_style(L, t, &bad);
     if(bad) return luaL_argerror(L, 2, "colors are 0xRRGGBB or \"#rrggbb\"");
@@ -383,7 +350,7 @@ int l_replace(lua_State* L) {
     const char* text = luaL_checklstring(L, 5, &n);
     luaL_argcheck(L, l1 >= 1 && l1 <= E.num_rows(), 1, "line out of range");
     luaL_argcheck(L, l2 >= 1 && l2 <= E.num_rows(), 3, "line out of range");
-    const size_t a = offset_of(l1, c1), b = offset_of(l2, c2);
+    const size_t a = script_offset_of(l1, c1), b = script_offset_of(l2, c2);
     luaL_argcheck(L, b >= a, 3, "range ends before it starts");
     {
         std::unique_ptr<PieceTable::Group> group;

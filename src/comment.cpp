@@ -47,7 +47,7 @@ Table& table() {
              "kotlin", "scala",      "c_sharp",    "php",   "dart",
              "glsl",   "hlsl",       "cuda",       "jsonc", "proto"},
             {"//", "/*", "*/"});
-        put({"zig"}, {"//", "", ""});
+        put({"zig", "qml", "qmljs"}, {"//", "", ""});
         put({"python",
              "bash",
              "fish",
@@ -167,8 +167,8 @@ void comment_toggle(size_t l0, size_t l1) {
     apply_motion(motion::to_first_nonblank(pt, pt.line_start(l0), 0));
 }
 
-std::optional<CommentCont> comment_continue(size_t line, size_t cx,
-                                            bool above) {
+std::optional<CommentCont>
+comment_continue(size_t line, size_t cx, bool above) {
     Buffer& b = E.buf();
     const CommentStyle* st = comment_style(b.syntax.lang());
     if(!st) return std::nullopt;
