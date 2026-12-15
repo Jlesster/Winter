@@ -1,7 +1,7 @@
 <p align="center">
   <img src="assets/icon/winter.png" alt="project logo" width="200">
 </p>
-<h1 align="center">❄️ winter</h1>
+<h1 align="center">winter</h1>
 
 <p align="center">
   <img src="https://img.shields.io/badge/language-C++23-8839ef?style=for-the-badge&logo=cplusplus&logoColor=white" alt="C++23" />

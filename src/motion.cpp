@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cstddef>
 
+#include "grapheme.hpp"
 #include "piece.hpp"
 #include "utf8.hpp"
 
@@ -61,6 +62,27 @@ size_t back(const PieceTable& t, size_t p) {
     return p;
 }
 
+// one grapheme cluster forward / back. ASCII on both sides can't be part of a
+// cluster, so skip building the line text on that path
+size_t gfwd(const PieceTable& t, size_t p) {
+    const size_t n = t.size();
+    if(p >= n) return n;
+    const auto c = static_cast<unsigned char>(t.at(p));
+    if(c == '\n') return p + 1;
+    if(c < 0x80 &&
+       (p + 1 >= n || static_cast<unsigned char>(t.at(p + 1)) < 0x80))
+        return p + 1;
+    const size_t l = t.line_of(p), s = t.line_start(l);
+    return s + gr_next(t.line_text(l), p - s);
+}
+
+size_t gback(const PieceTable& t, size_t p) {
+    if(p == 0) return 0;
+    if(static_cast<unsigned char>(t.at(p - 1)) < 0x80) return p - 1;
+    const size_t l = t.line_of(p - 1), s = t.line_start(l);
+    return s + gr_prev(t.line_text(l), p - s);
+}
+
 // p sits on an empty line (vim counts those as a word)
 bool empty_line_at(const PieceTable& t, size_t p) {
     return (p == t.size() || t.at(p) == '\n') &&
@@ -70,20 +92,20 @@ bool empty_line_at(const PieceTable& t, size_t p) {
 size_t last_pos(const PieceTable& t) {
     const size_t l = t.line_count() - 1;
     const size_t s = t.line_start(l), e = t.line_end(l);
-    return e == s ? s : back(t, e);
+    return e == s ? s : gback(t, e);
 }
 
 size_t first_nonblank_of(const PieceTable& t, size_t line) {
     const size_t s = t.line_start(line), e = t.line_end(line);
     size_t p = s;
     while(p < e && (t.at(p) == ' ' || t.at(p) == '\t')) ++p;
-    if(p >= e && e > s) p = back(t, e);  // all blank: last char, like vim
+    if(p >= e && e > s) p = gback(t, e);  // all blank: last char, like vim
     return p;
 }
 
 size_t last_char_of(const PieceTable& t, size_t line) {
     const size_t s = t.line_start(line), e = t.line_end(line);
-    return e > s ? back(t, e) : s;
+    return e > s ? gback(t, e) : s;
 }
 
 Target fail(size_t p) { return {p, MKind::Exclusive, false, false}; }
@@ -239,7 +261,7 @@ Target up(const PieceTable& t, size_t p, int count) {
 Target right_op(const PieceTable& t, size_t p, int count) {
     const size_t e = t.line_end(t.line_of(p));
     size_t q = p;
-    for(int n = std::max(count, 1); n > 0 && q < e; --n) q = fwd(t, q);
+    for(int n = std::max(count, 1); n > 0 && q < e; --n) q = gfwd(t, q);
     return {std::min(q, e), MKind::Exclusive, true, false};
 }
 
@@ -247,14 +269,14 @@ size_t clamp_normal(const PieceTable& t, size_t p) {
     p = std::min(p, t.size());
     const size_t l = t.line_of(p);
     const size_t s = t.line_start(l), e = t.line_end(l);
-    if(p >= e && e > s) return back(t, e);
+    if(p >= e && e > s) return gback(t, e);
     return p;
 }
 
 Target left(const PieceTable& t, size_t p, int count) {
     const size_t s = t.line_start(t.line_of(p));
     size_t q = p;
-    for(int n = std::max(count, 1); n > 0 && q > s; --n) q = back(t, q);
+    for(int n = std::max(count, 1); n > 0 && q > s; --n) q = gback(t, q);
     return {q, MKind::Exclusive, q != p, false};
 }
 
@@ -262,7 +284,7 @@ Target right(const PieceTable& t, size_t p, int count) {
     const size_t e = t.line_end(t.line_of(p));
     size_t q = p;
     for(int n = std::max(count, 1); n > 0; --n) {
-        const size_t nx = fwd(t, q);
+        const size_t nx = gfwd(t, q);
         if(nx >= e) break;  // q is the last char: can't go further
         q = nx;
     }
@@ -355,8 +377,12 @@ Target match_pair(const PieceTable& t, size_t p, int) {
     return fail(p);
 }
 
-Target find_char(const PieceTable& t, size_t p, int count, Find kind,
-                 std::string_view needle, bool repeat) {
+Target find_char(const PieceTable& t,
+                 size_t p,
+                 int count,
+                 Find kind,
+                 std::string_view needle,
+                 bool repeat) {
     if(needle.empty()) return fail(p);
     const size_t line = t.line_of(p);
     const size_t s = t.line_start(line), e = t.line_end(line);
@@ -374,10 +400,10 @@ Target find_char(const PieceTable& t, size_t p, int count, Find kind,
     // in front of, so it hops over an adjacent match first (vim does too)
     if(repeat && till && count <= 1) {
         if(forward) {
-            const size_t nx = fwd(t, from);
+            const size_t nx = gfwd(t, from);
             if(nx < e && matches(nx)) from = nx;
         } else if(from > s) {
-            const size_t pv = back(t, from);
+            const size_t pv = gback(t, from);
             if(matches(pv)) from = pv;
         }
     }
@@ -404,7 +430,7 @@ Target find_char(const PieceTable& t, size_t p, int count, Find kind,
         if(!found) return fail(p);  // any miss cancels the whole motion
     }
 
-    if(till) from = forward ? back(t, from) : fwd(t, from);
+    if(till) from = forward ? gback(t, from) : gfwd(t, from);
     return {from, forward ? MKind::Inclusive : MKind::Exclusive, true, false};
 }
 

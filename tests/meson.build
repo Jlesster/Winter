@@ -103,6 +103,7 @@ motion_test = executable(
   'motion_test',
   files(
     '../src/fold.cpp',
+    '../src/grapheme.cpp',
     '../src/motion.cpp',
     '../src/piece.cpp',
     'motion_test.cpp',
@@ -270,4 +271,3 @@ if tmux.found()
     depends: vt_test,
   )
 endif
-
