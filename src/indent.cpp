@@ -22,10 +22,12 @@
 #include <cstdlib>
 #include <format>
 #include <fstream>
+#include <initializer_list>
 #include <optional>
 #include <span>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 #include "columns.hpp"
 #include "options.hpp"
 #include "piece.hpp"
@@ -92,11 +94,12 @@ bool ends_cont(std::string_view t) {
     switch(c) {
         case '+':
         case '-': return b != c;
+        case '*': return b != '.';  // `import a.b.*` is a wildcard, not a product
+        case '?': return b == ' ';  // `String?` is a type; `cond ?` is a ternary
+        case ':': return b == '?';  // elvis `?:` at end of line
         case '=':
-        case '*':
         case '/':
         case '%':
-        case '?':
         case '.':
         case '|':
         case '^':
@@ -266,12 +269,27 @@ public:
                    : l;
     }
 
+    // line p ends in a `)` that closes the paren of an if/for/while, as
+    // opposed to a call like `if (a) foo(x)` that already finished its body
+    bool header_paren_end(size_t p) {
+        const std::string& s = code(p);
+        const size_t at = s.find_last_not_of(" \t");
+        if(at == std::string::npos || s[at] != ')') return false;
+        const auto o = unclosed_before(p, at);
+        if(!o || o->ch != '(') return false;
+        const std::string_view pre =
+            rtrim(std::string_view(code(o->line)).substr(0, o->col));
+        for(const std::string_view h : _r.headers)
+            if(h != "else" && h != "do" && ends_with_word(pre, h)) return true;
+        return false;
+    }
+
     bool braceless_header(size_t p) {
         const std::string_view t = tail(p);
         if(t.empty()) return false;
         const std::string_view kw = first_word(head(anchor_line(p)));
         if(std::ranges::find(_r.headers, kw) == _r.headers.end()) return false;
-        if(t.back() == ')') return true;
+        if(t.back() == ')') return header_paren_end(p);
         return ends_with_word(t, "else") || ends_with_word(t, "do");
     }
 
@@ -409,6 +427,276 @@ structural(Syntax& syn, const PieceTable& pt, size_t line, const Rules& r) {
     return fix(sc.pop_braceless(s, lo, false));
 }
 
+// ---- html / xml -------------------------------------------------------
+// Text-only tag scanner, so a half-typed document indents like a finished
+// one. A line sits one level inside the line that opened its innermost
+// unclosed element, and a closing tag lines up with its opener's line.
+// (`indent_engine=1` still forces the tree-sitter queries, for comparing)
+bool markup_lang(std::string_view l) {
+    return opts.indent_engine != 1 && (l == "html" || l == "xml");
+}
+
+bool starts_ci(std::string_view s, std::string_view p) {
+    if(s.size() < p.size()) return false;
+    for(size_t i = 0; i < p.size(); ++i)
+        if(std::tolower(static_cast<unsigned char>(s[i])) != p[i])
+            return false;
+    return true;
+}
+
+bool tag_ch(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '-' ||
+           c == ':' || c == '_' || c == '.';
+}
+
+bool one_of(std::string_view v, std::initializer_list<std::string_view> l) {
+    return std::ranges::find(l, v) != l.end();
+}
+
+// `top` is open and `in` starts: html ends `top` by itself (<li><li>, <p><div>)
+bool implied_end(std::string_view top, std::string_view in) {
+    if(top == "p")
+        return one_of(in,
+                      {"address", "article", "aside",   "blockquote",
+                       "details", "div",     "dl",      "fieldset",
+                       "figure",  "footer",  "form",    "h1",
+                       "h2",      "h3",      "h4",      "h5",
+                       "h6",      "header",  "hr",      "main",
+                       "nav",     "ol",      "p",       "pre",
+                       "section", "table",   "ul"});
+    if(top == "li") return in == "li";
+    if(top == "dt" || top == "dd") return in == "dt" || in == "dd";
+    if(top == "td" || top == "th")
+        return one_of(in, {"td", "th", "tr", "tbody", "thead", "tfoot"});
+    if(top == "tr") return one_of(in, {"tr", "tbody", "thead", "tfoot"});
+    if(top == "thead" || top == "tbody") return one_of(in, {"tbody", "tfoot"});
+    if(top == "option") return in == "option" || in == "optgroup";
+    if(top == "optgroup") return in == "optgroup";
+    return false;
+}
+
+class MarkupScan {
+public:
+    MarkupScan(const PieceTable& pt, bool xml) : _pt(pt), _xml(xml) {}
+
+    // nullopt: leave the line alone (comment, CDATA, <pre>, script body)
+    std::optional<int> indent(size_t line) {
+        while(_next < line) feed(_next++);
+        const std::string cur = _pt.line_text(line);
+        const std::string_view head = ltrim(cur);
+        switch(_mode) {
+            case Mode::Comment:
+            case Mode::CData:
+            case Mode::Decl: return std::nullopt;
+            case Mode::Raw:
+                if(_stack.back().name != "textarea" && starts_ci(head, _raw_end))
+                    return ind(_stack.back().line);
+                return std::nullopt;
+            case Mode::Tag:  // inside a start tag that spans lines
+                if(_quote) return std::nullopt;
+                if(head.starts_with('>') || head.starts_with("/>"))
+                    return ind(_tline);
+                // under the first attribute if it shares the `<tag` line
+                return _attr_col >= 0 ? _attr_col : ind(_tline) + opt_sw();
+            case Mode::Text: break;
+        }
+        for(const Open& o : _stack)
+            if(o.verbatim) return std::nullopt;
+        if(head.starts_with("</")) {
+            size_t e = 2;
+            while(e < head.size() && tag_ch(head[e])) ++e;
+            const std::string n = norm(head.substr(2, e - 2));
+            for(size_t i = _stack.size(); i-- > 0;)
+                if(_stack[i].name == n) return ind(_stack[i].line);
+        }
+        size_t depth = _stack.size();
+        if(!_xml && head.size() > 1 && head[0] == '<' &&
+           std::isalpha(static_cast<unsigned char>(head[1]))) {
+            size_t e = 1;
+            while(e < head.size() && tag_ch(head[e])) ++e;
+            const std::string n = norm(head.substr(1, e - 1));
+            while(depth && implied_end(_stack[depth - 1].name, n)) --depth;
+        }
+        if(!depth) return 0;
+        const Open& top = _stack[depth - 1];
+        return ind(top.line) + (top.flat ? 0 : opt_sw());
+    }
+
+private:
+    enum class Mode : uint8_t { Text, Tag, Comment, CData, Decl, Raw };
+    struct Open {
+        std::string name;
+        size_t line;
+        bool flat;      // <html>: children stay flush with it
+        bool verbatim;  // <pre>: whitespace is content
+    };
+
+    int ind(size_t l) const {
+        int c = 0;
+        for(const char ch : _pt.line_text(l)) {
+            if(ch == ' ') ++c;
+            else if(ch == '\t') c += opt_ts() - c % opt_ts();
+            else break;
+        }
+        return c;
+    }
+
+    std::string norm(std::string_view n) const {
+        std::string s(n);
+        if(!_xml)
+            for(char& c : s)
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    }
+
+    void feed(size_t l) {
+        const std::string s = _pt.line_text(l);
+        size_t i = 0;
+        while(i < s.size()) {
+            switch(_mode) {
+                case Mode::Text: i = text(s, i, l); break;
+                case Mode::Tag: i = tag(s, i, l); break;
+                case Mode::Comment: i = until(s, i, "-->"); break;
+                case Mode::CData: i = until(s, i, "]]>"); break;
+                case Mode::Decl: i = decl(s, i); break;
+                case Mode::Raw: i = raw(s, i, l); break;
+            }
+        }
+    }
+
+    size_t until(const std::string& s, size_t i, std::string_view end) {
+        const size_t e = s.find(end, i);
+        if(e == std::string::npos) return s.size();
+        _mode = Mode::Text;
+        return e + end.size();
+    }
+
+    size_t text(const std::string& s, size_t i, size_t l) {
+        const size_t lt = s.find('<', i);
+        if(lt == std::string::npos) return s.size();
+        const std::string_view r = std::string_view(s).substr(lt);
+        if(r.starts_with("<!--")) return _mode = Mode::Comment, lt + 4;
+        if(r.starts_with("<![CDATA[")) return _mode = Mode::CData, lt + 9;
+        if(r.starts_with("<?") || r.starts_with("<!")) {
+            _mode = Mode::Decl;
+            _pi = r[1] == '?';
+            _depth = 0;
+            return lt + 2;
+        }
+        const size_t n = r.starts_with("</") ? 2 : 1;
+        if(r.size() <= n || !(std::isalpha(static_cast<unsigned char>(r[n])) ||
+                              r[n] == '_' || r[n] == ':'))
+            return lt + 1;
+        size_t e = n;
+        while(e < r.size() && tag_ch(r[e])) ++e;
+        _tname = norm(r.substr(n, e - n));
+        _closing = n == 2;
+        _tline = l;
+        _quote = 0;
+        _attr_col = -1;
+        _mode = Mode::Tag;
+        return lt + e;
+    }
+
+    size_t decl(const std::string& s, size_t i) {
+        if(_pi) return until(s, i, "?>");
+        for(; i < s.size(); ++i) {  // <!DOCTYPE x [ <!ELEMENT ...> ]>
+            if(s[i] == '[') ++_depth;
+            else if(s[i] == ']' && _depth > 0) --_depth;
+            else if(s[i] == '>' && _depth == 0) {
+                _mode = Mode::Text;
+                return i + 1;
+            }
+        }
+        return i;
+    }
+
+    size_t tag(const std::string& s, size_t i, size_t l) {
+        for(; i < s.size(); ++i) {
+            const char c = s[i];
+            if(l == _tline && _attr_col < 0 && !_quote && c != ' ' &&
+               c != '\t' && c != '>' && c != '/')
+                _attr_col = cx_to_rx(s, static_cast<int>(i));
+            if(_quote) {
+                if(c == _quote) _quote = 0;
+            } else if(c == '"' || c == '\'') _quote = c;
+            else if(c == '>') {
+                const size_t k = i ? s.find_last_not_of(" \t", i - 1) : s.npos;
+                end_tag(k != s.npos && s[k] == '/');
+                return i + 1;
+            }
+        }
+        return i;
+    }
+
+    void end_tag(bool self_closing) {
+        _mode = Mode::Text;
+        if(_closing) {
+            for(size_t i = _stack.size(); i-- > 0;)
+                if(_stack[i].name == _tname) {
+                    _stack.erase(_stack.begin() + static_cast<long>(i),
+                                 _stack.end());
+                    return;
+                }
+            return;
+        }
+        if(!_xml)
+            while(!_stack.empty() && implied_end(_stack.back().name, _tname))
+                _stack.pop_back();
+        if(self_closing) return;
+        if(!_xml && one_of(_tname,
+                           {"area", "base", "br", "col", "embed", "hr", "img",
+                            "input", "link", "meta", "param", "source",
+                            "track", "wbr"}))
+            return;
+        _stack.push_back(
+            {_tname, _tline, !_xml && _tname == "html", !_xml && _tname == "pre"});
+        if(!_xml && one_of(_tname, {"script", "style", "textarea"})) {
+            _mode = Mode::Raw;
+            _raw_end = "</" + _tname;
+        }
+    }
+
+    size_t raw(const std::string& s, size_t i, size_t l) {
+        for(size_t k = i; k + _raw_end.size() <= s.size(); ++k)
+            if(starts_ci(std::string_view(s).substr(k), _raw_end)) {
+                _tname = _raw_end.substr(2);
+                _closing = true;
+                _tline = l;
+                _quote = 0;
+                _attr_col = -1;
+                _mode = Mode::Tag;
+                return k + _raw_end.size();
+            }
+        return s.size();
+    }
+
+    const PieceTable& _pt;
+    bool _xml;
+    Mode _mode = Mode::Text;
+    std::vector<Open> _stack;
+    size_t _next = 0;     // first line not scanned yet
+    std::string _tname;   // tag being read
+    std::string _raw_end;  // "</script" while in a raw-text element
+    bool _closing = false, _pi = false;
+    size_t _tline = 0;
+    int _attr_col = -1;  // column of the first attribute, if on the `<tag` line
+    char _quote = 0;
+    int _depth = 0;
+};
+
+std::optional<std::string> markup_ws(MarkupScan& ms, size_t line) {
+    const auto c = ms.indent(line);
+    if(!c) return std::nullopt;
+    return indent::ws_for_cols(*c);
+}
+
+std::optional<std::string>
+markup_ws(const PieceTable& pt, bool xml, size_t line) {
+    MarkupScan ms(pt, xml);
+    return markup_ws(ms, line);
+}
+
 bool is_label_prefix(std::string_view tok) {
     return starts_label(tok) && tok.ends_with(':');
 }
@@ -448,10 +736,13 @@ std::string for_open_above(std::string_view line) {
 void reindent_lines(
     Model& m, Syntax& syn, PieceTable& pt, bool eol, size_t l0, size_t l1) {
     PieceTable::Group g(pt);
+    std::optional<MarkupScan> mk;  // one forward pass for the whole range
+    if(markup_lang(syn.lang())) mk.emplace(pt, syn.lang() == "xml");
     for(size_t l = l0; l <= l1; ++l) {
         const std::string line = pt.line_text(l);
         if(line.find_first_not_of(" \t") == std::string::npos) continue;
-        const auto ws = from_tree(m, syn, pt, eol, l);
+        const auto ws =
+            mk ? markup_ws(*mk, l) : from_tree(m, syn, pt, eol, l);
         if(!ws) continue;
         const std::string_view cur = leading_ws(line);
         if(cur == *ws) continue;
@@ -540,6 +831,8 @@ void shift_block(Syntax& syn,
 std::optional<std::string>
 from_tree(Model& m, Syntax& syn, PieceTable& pt, bool eol, size_t line) {
     syn.update(pt, eol);
+    if(markup_lang(syn.lang()))
+        return markup_ws(pt, syn.lang() == "xml", line);
     const size_t ls = pt.line_start(line);
     const Syntax::LitSpan lit = syn.literal_at(ls);
     if(lit.kind != Syntax::Lit::None && lit.start < ls) {

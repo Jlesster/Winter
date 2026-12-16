@@ -62,7 +62,7 @@
     {
       packages.${system}.default = pkgs.stdenv.mkDerivation {
         pname = "winter";
-        version = "0.2.0";
+        version = "0.2.1";
         src = self;
 
         nativeBuildInputs = with pkgs; [

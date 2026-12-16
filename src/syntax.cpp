@@ -323,12 +323,16 @@ bool is_generic(std::string_view t) {
 
 // html-like grammars: an element's tags sit at its own depth, whatever is
 // inside it one deeper (<html> 0, <head>/<body> 1, <main> 2, ...).
+// tree-sitter-xml uses the same `element` name; its children are
+// STag / content / ETag, so `content` lands one deeper like any other
+// non-tag child.
 bool is_html_elem(std::string_view t) {
     return t == "element" || t == "script_element" || t == "style_element";
 }
 
 bool is_html_tag(std::string_view t) {
-    return t == "start_tag" || t == "end_tag" || t == "self_closing_tag";
+    return t == "start_tag" || t == "end_tag" || t == "self_closing_tag" ||
+           t == "STag" || t == "ETag" || t == "EmptyElemTag";
 }
 
 void paint(std::vector<Span>& v, size_t x, uint32_t fg) {
@@ -1094,7 +1098,7 @@ void Syntax::rb_walk(TSTreeCursor& c,
             // `<`, `</`, `>`, `/>` and the tag name all take the element's
             // depth; one byte at a time since a Delim is a single cell
             if(nt == "<" || nt == "</" || nt == ">" || nt == "/>" ||
-               nt == "tag_name")
+               nt == "tag_name" || nt == "Name")
                 for(size_t b = s; b < e; ++b) rb_emit(b, b + 1, d);
             continue;
         }

@@ -21,7 +21,7 @@
 
 ## What is winter?
 
-`winter` is a from-scratch vi-style editor written in C++23 (about 44k lines, no
+`winter` is a from-scratch vi-style editor written in C++23 (about 51k lines, no
 editor framework underneath). Everything you would normally assemble from a
 plugin pile is part of the editor itself: a language-server client, a
 tree-sitter engine with runtime-installable grammars, a file tree, fuzzy

@@ -184,6 +184,15 @@ static bool in_include_angle(std::string_view before) {
            before.find('>', lt) == std::string_view::npos;
 }
 
+// html and xml share the tag machinery (pairing, auto-close, tag indent).
+static bool is_tag_lang(std::string_view lang) {
+    return lang == "html" || lang == "xml";
+}
+
+// xml has no void or flat tags: `<br>` is an unclosed element there, and
+// every tag, `<html>` included, nests its children.
+static bool xml_buf() { return E.buf().syntax.lang() == "xml"; }
+
 // `<div cla|` : last `<` on the line has no `>` after it (also covers
 // single-line attribute values, which tree-sitter-html doesn't call strings).
 static bool in_html_tag(std::string_view before) {
@@ -192,10 +201,22 @@ static bool in_html_tag(std::string_view before) {
            (gt == std::string_view::npos || gt < lt);
 }
 
+// Inside a quoted attribute value? xml allows 'x' as well as "x", so track
+// whichever quote opened it (the other one is plain text inside).
+static bool in_attr_value(std::string_view tag) {
+    char q = 0;
+    for(const char c : tag) {
+        if(q) {
+            if(c == q) q = 0;
+        } else if(c == '"' || c == '\'') q = c;
+    }
+    return q != 0;
+}
+
 // Did a `<` sitting right after `before` open a pair (for backspace)?
 static bool angle_opened(std::string_view lang, std::string_view before) {
     if(lang == "c" || lang == "cpp") return after_include_kw(before);
-    if(lang == "html") return !in_html_tag(before);
+    if(is_tag_lang(lang)) return !in_html_tag(before);
     return false;
 }
 
@@ -204,7 +225,7 @@ static bool
 angle_can_pair(std::string_view lang, std::string_view before, Lit here) {
     if(lang == "c" || lang == "cpp")
         return here == Lit::None && after_include_kw(before);
-    if(lang == "html")
+    if(is_tag_lang(lang))
         return here != Lit::Comment && angle_opened(lang, before) &&
                (before.empty() || !is_word(before.back()));
     return false;
@@ -213,7 +234,7 @@ angle_can_pair(std::string_view lang, std::string_view before, Lit here) {
 // Should a typed `>` step over an existing `>`?
 static bool in_angle(std::string_view lang, std::string_view before) {
     if(lang == "c" || lang == "cpp") return in_include_angle(before);
-    return false;  // html: handled (with the auto-close) in editor_type_char
+    return false;  // html/xml: handled (with the auto-close) in editor_type_char
 }
 
 // python string prefixes (r f b u rb br fr rf, any case) and C/C++ ones
@@ -334,6 +355,7 @@ static bool tag_char(char c) {
 }
 
 static bool is_void_tag(std::string_view name) {
+    if(xml_buf()) return false;
     constexpr std::string_view k[] = {"area",
                                       "base",
                                       "br",
@@ -357,6 +379,7 @@ static bool is_void_tag(std::string_view name) {
 // Tags whose children stay flush with them (`<html>` -> `<head>` at the same
 // column). Neither the open nor the close tag changes the indent.
 static bool is_flat_tag(std::string_view name) {
+    if(xml_buf()) return false;
     std::string s(name);
     for(char& ch : s)
         ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
@@ -387,6 +410,12 @@ static int html_net_opens(std::string_view s) {
             i = e + 3;
             continue;
         }
+        if(s.substr(i).starts_with("<![CDATA[")) {
+            const size_t e = s.find("]]>", i + 9);
+            if(e == std::string_view::npos) break;
+            i = e + 3;
+            continue;
+        }
         const size_t e = s.find('>', i);
         if(e == std::string_view::npos) break;
         const std::string_view tag = s.substr(i, e - i);
@@ -406,7 +435,7 @@ static int html_net_opens(std::string_view s) {
 // Indent for the line after `before` (html only): same as this line, one
 // deeper if it leaves a tag open.
 static std::optional<std::string> html_nl_indent(std::string_view before) {
-    if(E.buf().syntax.lang() != "html") return std::nullopt;
+    if(!is_tag_lang(E.buf().syntax.lang())) return std::nullopt;
     std::string ws(indent::leading_ws(before));
     if(html_net_opens(before) > 0) ws += indent::unit();
     return ws;
@@ -478,11 +507,10 @@ void editor_insert_newline() {
         const auto t = indent::from_tree(B.indent, B.syntax, B.pt, B.eol, l);
         return t ? *t : fallback;
     };
-    const std::string mid = cc   ? cc->prefix
-                            : hn ? *hn
-                                 : ws(E.cy, indent::for_newline(before));
-    const std::string close =
-        split ? (hn ? base : ws(E.cy + 1, base)) : std::string{};
+    const std::string mid =
+        cc ? cc->prefix
+           : ws(E.cy, hn ? *hn : indent::for_newline(before));
+    const std::string close = split ? ws(E.cy + 1, base) : std::string{};
     if(split) B.pt.insert(B.pt.line_start(E.cy + 1), close);
     B.pt.insert(B.pt.line_start(E.cy), mid);
     g_ai = mid.empty() ? SIZE_MAX : static_cast<size_t>(E.cy);
@@ -514,14 +542,14 @@ void editor_type_char(int c) {
         }
     }
 
-    // html: `>` finishes a tag. Steps over an auto-paired `>`, and for a named
+    // html/xml: `>` finishes a tag. Steps over an auto-paired `>`, and for a named
     // non-void start tag adds `</name>` after the cursor. A `</x` that is the
     // first thing on its line dedents one level.
-    if(ch == '>' && here != Lit::Comment && B.syntax.lang() == "html" &&
+    if(ch == '>' && here != Lit::Comment && is_tag_lang(B.syntax.lang()) &&
        in_html_tag(before)) {
         const size_t lt = before.rfind('<');
         const std::string_view tag = before.substr(lt);
-        if(!odd_quotes_before(tag, '"')) {  // not a `>` inside an attribute
+        if(!in_attr_value(tag)) {  // not a `>` inside an attribute
             if(next == '>') E.cx++;
             else editor_insert_char(c);
             const std::string name = html_open_name(tag);
@@ -531,9 +559,13 @@ void editor_type_char(int c) {
             const std::string cl = "</" + name + ">";
             if(!name.empty() && room && rest.find(cl) == std::string_view::npos)
                 B.pt.insert(cursor_offset(), cl);
-            if(tag.starts_with("</") && lt > 0 &&
-               indent::leading_ws(before).size() == lt)
-                set_line_indent(one_level_less(before.substr(0, lt)));
+            if(indent::leading_ws(before).size() == lt) {
+                const auto t = indent::from_tree(B.indent, B.syntax, B.pt,
+                                                 B.eol, E.cy);
+                if(t) set_line_indent(*t);
+                else if(tag.starts_with("</"))
+                    set_line_indent(one_level_less(before.substr(0, lt)));
+            }
             return;
         }
     }
@@ -550,7 +582,7 @@ void editor_type_char(int c) {
     // html: `<meta charset=|>` has the paired `>` (or `/>`) right after the
     // cursor; that's room for a quote
     const bool tag_edge = (next == '>' || next == '/') &&
-                          B.syntax.lang() == "html" && in_html_tag(before);
+                          is_tag_lang(B.syntax.lang()) && in_html_tag(before);
     const bool room = tag_edge || next == 0 || next == ' ' || next == '\t' ||
                       next == ',' || next == ';' || is_closer(next) ||
                       closer_for(next) != 0;
@@ -599,7 +631,7 @@ void editor_open_below() {
     E.cy++;
     const auto t = indent::from_tree(B.indent, B.syntax, B.pt, B.eol, E.cy);
     const auto hn = cc ? std::optional<std::string>{} : html_nl_indent(cur);
-    const std::string ws = cc ? cc->prefix : hn ? *hn : (t ? *t : heur);
+    const std::string ws = cc ? cc->prefix : (t ? *t : hn ? *hn : heur);
     B.pt.insert(B.pt.line_start(E.cy), ws);
     g_ai = ws.empty() ? SIZE_MAX : static_cast<size_t>(E.cy);
     g_ai_text = cc ? ws : std::string{};

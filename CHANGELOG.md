@@ -4,6 +4,84 @@ All notable changes to winter are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/) (pre-1.0: minor bumps may break things).
 
+## [0.2.1] - 2026-12-16
+
+Indentation for Kotlin, HTML and XML is rewritten to follow the document
+instead of a depth guess, XML gets the same tag editing as HTML, and cursor
+motions no longer split multi-codepoint characters.
+
+### Added
+
+- **XML editing.** XML shares HTML's tag machinery: `<` / `>` auto-pair, typing
+  `>` closes the tag, `<a>|</a>` splits onto its own lines, and Enter indents
+  after an open tag. XML has no void or flat tags, so `<br>` is an ordinary
+  open element and `<html>` nests its children. `<![CDATA[ ... ]]>` is skipped
+  when counting open tags, and attribute values quoted with `'` are tracked as
+  well as `"`.
+- Rainbow delimiters understand tree-sitter-xml (`STag`, `ETag`,
+  `EmptyElemTag`, `Name`), so XML tags are coloured by depth like HTML.
+
+### Changed
+
+- **HTML and XML use a text-based indent engine** instead of the tree-sitter
+  `indents.scm` queries. A line sits one level inside the line that opened its
+  innermost unclosed element and a closing tag lines up with its opener, so a
+  half-typed document indents like a finished one and a 2-space file stays
+  2-space. Enter, `=` and typing a closing tag now all use the same model.
+  - `<html>` children stay flush, as before. XML has no flat tags.
+  - Attribute continuation lines align under the first attribute when it shares
+    the `<tag` line, otherwise one level in. A lone `>` or `/>` aligns with `<`.
+  - HTML optional end tags (`<li>`, `<p>`, `<td>`, `<tr>`, `<option>`, ...) are
+    understood, and void elements never open a level.
+  - Comments, CDATA, `<pre>`, `<textarea>` and `<script>` / `<style>` bodies are
+    never reindented. The closing `</script>` line itself is aligned.
+  - `=` over a range is one forward pass, about 1.2 ms per call on a 16k-line
+    file.
+  - `indent_engine=1` still forces the tree-sitter queries, for comparison.
+- Typing `>` now re-indents the line from the engine, not only for closers, so
+  `</div>` aligns with the line that opened the `<div>`, and `<li>` after an
+  unclosed `<li>` corrects itself once the tag is finished.
+- Enter in HTML/XML asks the engine first. The text heuristic remains only as a
+  fallback where the engine abstains (comments, `<pre>`, script bodies). `o`
+  likewise prefers the engine over the heuristic.
+- Cursor motions (`h`, `l`, `$`, `f`/`t`/`F`/`T` and their repeats, operator
+  `l`, and clamping to the last character) move by grapheme cluster instead of
+  by code point.
+
+### Fixed
+
+- **Kotlin wildcard imports** (`import a.b.*`) no longer indent the next line as
+  a continuation. A trailing `*` was read as a multiplication.
+- **Kotlin nullable types** (`String?`) no longer continue onto the next line; a
+  trailing `?` only continues after a space (a ternary-style `cond ?`).
+  A trailing elvis `?:` now continues.
+- **Braceless headers**: a line ending in `)` only counts as an `if` / `for` /
+  `while` header when that `)` closes the header's own parenthesis. `if (x) foo()`
+  no longer indents the following line in languages without `;`.
+- Emoji and other multi-codepoint characters left their last 3 bytes behind when
+  moved over with the cursor.
+- Closing-tag dedent no longer depends on "one level less than the current
+  line"; it follows the opener, so mixed-indent files are not "corrected"
+  against a depth counter.
+
+### Internal
+
+- `WINTER_VERSION` is `0.2.1`.
+- `MarkupScan` (a text-only tag scanner) and `markup_ws()` live in `indent.cpp`;
+  `from_tree()` and `reindent_lines()` route html/xml through it.
+- `edit.cpp` gains `is_tag_lang()` and `xml_buf()`; the HTML-only checks became
+  html-or-xml checks.
+- `motion.cpp` gains `gfwd()` / `gback()` grapheme helpers.
+- README: logo path and title fixed, line count updated.
+
+### Known issues
+
+- Kotlin multi-line supertype lists (`object Foo : Bar(),` followed by
+  `Baz {`) still indent wrongly; a comma at brace level is ambiguous with enum
+  entries and `when` conditions.
+- A line that starts with `.filter`, `?:` or `<li>` can't be predicted from an
+  empty Enter line; it corrects when the line is reindented with `=`.
+
 ## [0.2.0] - 2026-12-15
 
 winter gets its own language-server package manager (`:lsp install`), much

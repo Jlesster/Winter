@@ -17,7 +17,7 @@
 
 #pragma once
 
-#define WINTER_VERSION "0.2.0"
+#define WINTER_VERSION "0.2.1"
 #define CTRL_KEY(k) ((k) & 0x1f)
 
 enum EditorMode {
