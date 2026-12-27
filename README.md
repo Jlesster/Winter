@@ -132,11 +132,11 @@ is struck through, so most themes need no extra work.
 - **File tree** (`<space>e`): a neo-tree-style sidebar with git status,
   file-type icons, follow-current-file, hidden-file toggling, an in-tree input
   box, an action palette and recursive search.
-- **Build runner**: `:make` plus `:meson`, `:cmake`, `:cargo`, `:go` and
+- ~**Build runner**: `:make` plus `:meson`, `:cmake`, `:cargo`, `:go` and
   `:gradle`, with the project root detected from marker files. Output goes
   through error parsers into the **quickfix list**, and is shown in a bottom
   dock, a floating pane, or a full buffer (so every motion, search and yank
-  still works on build logs).
+  still works on build logs).~
 - **Integrated terminal** (`:Term`): a real PTY with a built-in VT emulator,
   docked or floating. `<C-\><C-n>` returns to the editor.
 - **Markdown rendering** for hover docs and markdown buffers, with
