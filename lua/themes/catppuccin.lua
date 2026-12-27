@@ -62,11 +62,17 @@ end
 
 local function read_transparency()
   local file = io.open(transparency_path(), 'r')
-  if not file then return nil end
+  if not file then
+    return nil
+  end
   local value = file:read('*l')
   file:close()
-  if value == 'true' then return true end
-  if value == 'false' then return false end
+  if value == 'true' then
+    return true
+  end
+  if value == 'false' then
+    return false
+  end
   return nil
 end
 
@@ -75,16 +81,13 @@ local function write_transparency(value)
   local dir = path:match('^(.*)/[^/]+$')
 
   local ok = os.execute('mkdir -p "' .. dir .. '"')
-  if not ok then error('catppuccin: unable to create state directory: ' .. dir) end
+  if not ok then
+    error('catppuccin: unable to create state directory: ' .. dir)
+  end
 
   local file, err = io.open(path, 'w')
   if not file then
-    error(
-      'catppuccin: unable to save transparency state at '
-        .. path
-        .. ': '
-        .. tostring(err)
-    )
+    error('catppuccin: unable to save transparency state at ' .. path .. ': ' .. tostring(err))
   end
 
   file:write(value and 'true\n' or 'false\n')
@@ -272,10 +275,7 @@ local function hex_to_rgb(hex_str)
   local hex = '[abcdef0-9][abcdef0-9]'
   local pat = '^#(' .. hex .. ')(' .. hex .. ')(' .. hex .. ')$'
   hex_str = string.lower(hex_str)
-  assert(
-    string.find(hex_str, pat) ~= nil,
-    'hex_to_rgb: invalid hex_str: ' .. tostring(hex_str)
-  )
+  assert(string.find(hex_str, pat) ~= nil, 'hex_to_rgb: invalid hex_str: ' .. tostring(hex_str))
   local red, green, blue = string.match(hex_str, pat)
   return { tonumber(red, 16), tonumber(green, 16), tonumber(blue, 16) }
 end
@@ -290,20 +290,21 @@ function U.blend(fg, bg, alpha)
     local ret = (alpha * fg[i] + ((1 - alpha) * bg[i]))
     return math.floor(math.min(math.max(0, ret), 255) + 0.5)
   end
-  return string.format(
-    '#%02X%02X%02X',
-    blendChannel(1),
-    blendChannel(2),
-    blendChannel(3)
-  )
+  return string.format('#%02X%02X%02X', blendChannel(1), blendChannel(2), blendChannel(3))
 end
 
-function U.darken(hex, amount, bg) return U.blend(hex, bg or U.bg, math.abs(amount)) end
+function U.darken(hex, amount, bg)
+  return U.blend(hex, bg or U.bg, math.abs(amount))
+end
 
-function U.lighten(hex, amount, fg) return U.blend(hex, fg or U.fg, math.abs(amount)) end
+function U.lighten(hex, amount, fg)
+  return U.blend(hex, fg or U.fg, math.abs(amount))
+end
 
 function U.vary_color(palettes, default)
-  if palettes[M.flavour] ~= nil then return palettes[M.flavour] end
+  if palettes[M.flavour] ~= nil then
+    return palettes[M.flavour]
+  end
   return default
 end
 
@@ -313,7 +314,11 @@ end
 
 local vim = {
   o = { winblend = 0, pumblend = 0, pumborder = '' },
-  fn = { has = function() return 0 end },
+  fn = {
+    has = function()
+      return 0
+    end,
+  },
 }
 
 -- vim.tbl_deep_extend: lists are replaced, never merged (nvim >= 0.10)
@@ -323,7 +328,9 @@ local function islist(t)
     n = n + 1
   end
   for i = 1, n do
-    if t[i] == nil then return false end
+    if t[i] == nil then
+      return false
+    end
   end
   return true
 end
@@ -352,7 +359,9 @@ local function deep_keep(...)
 end
 
 -- vim.tbl_deep_extend("force", ...): the last table wins
-local function deep_force(a, b) return deep_keep(b, a) end
+local function deep_force(a, b)
+  return deep_keep(b, a)
+end
 
 ---------------------------------------------------------------------------
 -- winter's built-in capture colours (syntax.cpp kTheme). They are mocha
@@ -431,7 +440,9 @@ local G = {}
 -- upstream: lua/catppuccin/groups/editor.lua
 G.editor = function(C, O, U)
   local pumsolid = O.float.solid
-  if vim.fn.has('nvim-0.12') == 1 then pumsolid = vim.o.pumborder == 'solid' end
+  if vim.fn.has('nvim-0.12') == 1 then
+    pumsolid = vim.o.pumborder == 'solid'
+  end
 
   return {
     ColorColumn = { bg = C.surface0 }, -- used for the columns set with 'colorcolumn'
@@ -481,18 +492,16 @@ G.editor = function(C, O, U)
       fg = C.text,
       bg = (O.float.transparent and vim.o.winblend == 0) and C.none or C.mantle,
     }, -- Normal text in floating windows.
-    FloatBorder = O.float.solid
-        and ((O.float.transparent and vim.o.winblend == 0) and {
-          fg = C.surface2,
-          bg = C.none,
-        } or {
-          fg = C.mantle,
-          bg = C.mantle,
-        })
-      or {
-        fg = C.blue,
-        bg = (O.float.transparent and vim.o.winblend == 0) and C.none or C.mantle,
-      },
+    FloatBorder = O.float.solid and ((O.float.transparent and vim.o.winblend == 0) and {
+      fg = C.surface2,
+      bg = C.none,
+    } or {
+      fg = C.mantle,
+      bg = C.mantle,
+    }) or {
+      fg = C.blue,
+      bg = (O.float.transparent and vim.o.winblend == 0) and C.none or C.mantle,
+    },
     FloatTitle = O.float.solid and {
       fg = C.crust,
       bg = C.lavender,
@@ -515,8 +524,7 @@ G.editor = function(C, O, U)
     }, -- Popup menu: normal item.
     PmenuBorder = {
       bg = (O.transparent_background and vim.o.pumblend == 0) and C.none or C.mantle,
-      fg = pumsolid
-          and ((O.transparent_background and vim.o.pumblend == 0) and C.none or C.mantle)
+      fg = pumsolid and ((O.transparent_background and vim.o.pumblend == 0) and C.none or C.mantle)
         or C.blue,
     }, -- Popup menu: border
     PmenuSel = { bg = C.surface0, style = { 'bold' } }, -- Popup menu: selected item.
@@ -597,32 +605,27 @@ G.lsp = function(C, O, U)
     -- highlight diagnostics in numberline
 
     DiagnosticVirtualTextError = {
-      bg = O.transparent_background and C.none
-        or U.darken(error, darkening_percentage, C.base),
+      bg = O.transparent_background and C.none or U.darken(error, darkening_percentage, C.base),
       fg = error,
       style = virtual_text.errors,
     }, -- Used as the mantle highlight group. Other Diagnostic highlights link to this by default
     DiagnosticVirtualTextWarn = {
-      bg = O.transparent_background and C.none
-        or U.darken(warning, darkening_percentage, C.base),
+      bg = O.transparent_background and C.none or U.darken(warning, darkening_percentage, C.base),
       fg = warning,
       style = virtual_text.warnings,
     }, -- Used as the mantle highlight group. Other Diagnostic highlights link to this by default
     DiagnosticVirtualTextInfo = {
-      bg = O.transparent_background and C.none
-        or U.darken(info, darkening_percentage, C.base),
+      bg = O.transparent_background and C.none or U.darken(info, darkening_percentage, C.base),
       fg = info,
       style = virtual_text.information,
     }, -- Used as the mantle highlight group. Other Diagnostic highlights link to this by default
     DiagnosticVirtualTextHint = {
-      bg = O.transparent_background and C.none
-        or U.darken(hint, darkening_percentage, C.base),
+      bg = O.transparent_background and C.none or U.darken(hint, darkening_percentage, C.base),
       fg = hint,
       style = virtual_text.hints,
     }, -- Used as the mantle highlight group. Other Diagnostic highlights link to this by default
     DiagnosticVirtualTextOk = {
-      bg = O.transparent_background and C.none
-        or U.darken(hint, darkening_percentage, C.base),
+      bg = O.transparent_background and C.none or U.darken(hint, darkening_percentage, C.base),
       fg = ok,
       style = virtual_text.ok,
     }, -- Used as the mantle highlight group. Other Diagnostic highlights link to this by default
@@ -688,11 +691,10 @@ G.lsp = function(C, O, U)
       -- fg of `Comment`
       fg = C.overlay0,
       -- bg of `CursorLine`
-      bg = (O.transparent_background or not inlay_hints.background) and C.none
-        or U.vary_color(
-          { latte = U.lighten(C.mantle, 0.70, C.base) },
-          U.darken(C.surface0, 0.64, C.base)
-        ),
+      bg = (O.transparent_background or not inlay_hints.background) and C.none or U.vary_color(
+        { latte = U.lighten(C.mantle, 0.70, C.base) },
+        U.darken(C.surface0, 0.64, C.base)
+      ),
     }, -- virtual text of the inlay hints
     LspInfoBorder = { link = 'FloatBorder' }, -- LspInfo border
   }
@@ -1265,22 +1267,13 @@ end
 ---------------------------------------------------------------------------
 
 local function get_palette(flavour, O)
-  local C = deep_keep(
-    O.color_overrides.all or {},
-    O.color_overrides[flavour] or {},
-    M.palettes[flavour]
-  )
+  local C =
+    deep_keep(O.color_overrides.all or {}, O.color_overrides[flavour] or {}, M.palettes[flavour])
   C.none = 'NONE'
   local p = O.dim_inactive.percentage
   C.dim = O.dim_inactive.shade == 'dark'
-      and U.vary_color(
-        { latte = U.darken(C.base, p, C.mantle) },
-        U.darken(C.base, p, C.mantle)
-      )
-    or U.vary_color(
-      { latte = U.lighten('#FBFCFD', p, C.base) },
-      U.lighten(C.surface0, p, C.base)
-    )
+      and U.vary_color({ latte = U.darken(C.base, p, C.mantle) }, U.darken(C.base, p, C.mantle))
+    or U.vary_color({ latte = U.lighten('#FBFCFD', p, C.base) }, U.lighten(C.surface0, p, C.base))
   return C
 end
 
@@ -1298,9 +1291,13 @@ local function assemble(flavour, O, C)
 
   local hl = O.highlight_overrides
   local per = hl[flavour]
-  if type(per) == 'function' then per = per(C) end
+  if type(per) == 'function' then
+    per = per(C)
+  end
   local all = hl.all
-  if type(all) == 'function' then all = all(C) end
+  if type(all) == 'function' then
+    all = all(C)
+  end
   local custom = deep_keep(per or {}, all or {})
 
   local tbl = deep_keep(custom, integrations, syntax, editor)
@@ -1308,9 +1305,15 @@ local function assemble(flavour, O, C)
     if color.style then
       for _, style in pairs(color.style) do
         color[style] = true
-        if O.no_italic and style == 'italic' then color[style] = false end
-        if O.no_bold and style == 'bold' then color[style] = false end
-        if O.no_underline and style == 'underline' then color[style] = false end
+        if O.no_italic and style == 'italic' then
+          color[style] = false
+        end
+        if O.no_bold and style == 'bold' then
+          color[style] = false
+        end
+        if O.no_underline and style == 'underline' then
+          color[style] = false
+        end
       end
     end
     color.style = nil
@@ -1325,20 +1328,25 @@ end
 -- projection onto winter groups
 ---------------------------------------------------------------------------
 
-local FLAGS =
-  { 'bold', 'italic', 'underline', 'undercurl', 'strikethrough', 'reverse' }
+local FLAGS = { 'bold', 'italic', 'underline', 'undercurl', 'strikethrough', 'reverse' }
 
 local function solid(c)
-  if c == nil or c == 'NONE' then return nil end
+  if c == nil or c == 'NONE' then
+    return nil
+  end
   return c
 end
 
 -- nvim highlight def -> winter.Style
 local function to_style(d)
-  if not d then return nil end
+  if not d then
+    return nil
+  end
   local s = { fg = solid(d.fg), bg = solid(d.bg), ul = solid(d.sp) }
   for _, f in ipairs(FLAGS) do
-    if d[f] then s[f] = true end
+    if d[f] then
+      s[f] = true
+    end
   end
   return s
 end
@@ -1347,7 +1355,9 @@ end
 local function flags_of(d)
   local o = {}
   for _, f in ipairs(FLAGS) do
-    if d and d[f] then o[f] = true end
+    if d and d[f] then
+      o[f] = true
+    end
   end
   return o
 end
@@ -1355,7 +1365,9 @@ end
 local function pick(d, ...)
   local o = {}
   for _, k in ipairs({ ... }) do
-    if d then o[k] = d[k] end
+    if d then
+      o[k] = d[k]
+    end
   end
   return o
 end
@@ -1374,10 +1386,16 @@ local function group_name(name)
   local cap = name:match('^@(.+)$')
   if cap then
     local t = cap:match('^lsp%.type%.(.+)$')
-    if t then return 'lsp.' .. t end
+    if t then
+      return 'lsp.' .. t
+    end
     t = cap:match('^lsp%.typemod%.(.+)$')
-    if t then return 'lsp.' .. t end
-    if cap:match('^lsp%.') then return nil end -- @lsp.mod.*: no winter equivalent
+    if t then
+      return 'lsp.' .. t
+    end
+    if cap:match('^lsp%.') then
+      return nil
+    end -- @lsp.mod.*: no winter equivalent
     return cap
   end
   if name:match('^ui%.') or name:match('^diag%.') or name:match('^lsp%.') then
@@ -1418,6 +1436,7 @@ local function ui_groups(R, C, O)
     ['ui.reference'] = R('LspReferenceText'),
     ['ui.reference.read'] = R('LspReferenceRead'),
     ['ui.reference.write'] = R('LspReferenceWrite'),
+    ['ui.winsep'] = { fg = O.transparent_background and C.mantle or R('WinSeparator').fg },
     -- floats, input, hover
     ['ui.float'] = R('NormalFloat'),
     ['ui.float.border'] = R('FloatBorder'),
@@ -1466,7 +1485,7 @@ local function ui_groups(R, C, O)
     ['ui.tree.git.conflict'] = R('NeoTreeGitConflict'),
     ['ui.tree.git.staged'] = R('NeoTreeGitStaged'),
     -- statusline (the lualine theme)
-    ['ui.statusline'] = section(L.normal.c),
+    ['ui.statusline'] = { fg = C.text, bg = C.mantle },
     ['ui.statusline.normal'] = section(L.normal.a),
     ['ui.statusline.insert'] = section(L.insert.a),
     ['ui.statusline.visual'] = section(L.visual.a),
@@ -1596,14 +1615,18 @@ local function build(flavour, O)
     local d, hops = tbl[name], 0
     while d and d.link do
       hops = hops + 1
-      if hops > 32 then return nil end
+      if hops > 32 then
+        return nil
+      end
       d = tbl[d.link]
     end
     return d
   end
   local function R(name)
     local d = resolve(name)
-    if d == nil then missing[#missing + 1] = name end
+    if d == nil then
+      missing[#missing + 1] = name
+    end
     return d or {}
   end
 
@@ -1634,11 +1657,15 @@ local function build(flavour, O)
       local d = resolve(c)
       while d == nil do -- nvim falls back to the parent capture
         c = c:match('^(.+)%.[^.]+$')
-        if not c then break end
+        if not c then
+          break
+        end
         d = resolve(c)
       end
       local st = to_style(d)
-      if st then out[g] = st end
+      if st then
+        out[g] = st
+      end
     end
   end
 
@@ -1671,7 +1698,9 @@ local function build(flavour, O)
       end
       c = c:match('^(.+)%.[^.]+$')
     end
-    if not covered then out[k] = {} end
+    if not covered then
+      out[k] = {}
+    end
   end
 
   -- 4. user overrides addressed to winter groups ("ui.*", "diag.*", "lsp.*")
@@ -1712,7 +1741,9 @@ function M.setup(opts)
 
   local O = deep_keep(M._user, M.default_options)
   local flavour = O.flavour
-  if flavour == 'auto' then flavour = O.background.dark end
+  if flavour == 'auto' then
+    flavour = O.background.dark
+  end
   assert(M.palettes[flavour], 'catppuccin: unknown flavour ' .. tostring(flavour))
   M.options = O
 
@@ -1721,11 +1752,17 @@ function M.setup(opts)
 
   winter.theme.reset() -- like `hi clear` on colorscheme load
   winter.theme.apply(out)
-  if O.rainbow ~= false then winter.theme.rainbow(rainbow) end
+  if O.rainbow ~= false then
+    winter.theme.rainbow(rainbow)
+  end
 
   local extra = O.overrides
-  if type(extra) == 'function' then extra = extra(C, U) end
-  if type(extra) == 'table' then winter.theme.apply(extra) end
+  if type(extra) == 'function' then
+    extra = extra(C, U)
+  end
+  if type(extra) == 'table' then
+    winter.theme.apply(extra)
+  end
 
   if not M._cmd then
     M._cmd = true
@@ -1742,7 +1779,9 @@ function M.setup(opts)
       complete = function(lead)
         local r = {}
         for _, f in ipairs({ 'latte', 'frappe', 'macchiato', 'mocha' }) do
-          if f:sub(1, #lead) == lead then r[#r + 1] = f end
+          if f:sub(1, #lead) == lead then
+            r[#r + 1] = f
+          end
         end
         return r
       end,

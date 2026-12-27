@@ -51,7 +51,6 @@ std::string buffer_head(const Buffer& b) {
     return b.pt.text(0, std::min<size_t>(b.pt.size(), ft::kHeadBytes));
 }
 
-// A language is wanted but has no grammar yet: build it in the background
 // (opt ts_autoinstall), once per session per language, also after a failure so
 // a missing compiler or tree-sitter CLI doesn't retry on every file open.
 static void ensure_parser(std::string_view lang) {
@@ -77,6 +76,12 @@ static void ensure_parser(std::string_view lang) {
     if(!id) editor_set_status_message("No {} parser: :TSInstall {}", l, l);
 }
 
+void parser_request(std::string_view lang) {
+    static std::set<std::string, std::less<>> asked;  // every reparse asks
+    if(parser_known(lang) && !parser_usable(lang) && asked.emplace(lang).second)
+        ensure_parser(lang);
+}
+
 void buffer_detect_syntax(Buffer& b) {
     if(b.nofile) return;
     const std::string head = buffer_head(b);
@@ -98,9 +103,10 @@ void buffer_reattach_syntax(std::string_view lang) {
     for(auto& b : E.buffers) {
         if(b->nofile) continue;
         const ft::Resolved r = ft::resolve(b->filename, buffer_head(*b));
-        if(r.want != lang && r.use != lang) continue;
-        if(!r.use.empty() && b->syntax.attach_lang(r.use))
+        // every buffer: `lang` may be injected into any of them
+        if(!r.use.empty() && b->syntax.attach_lang(r.use)) {
             b->syntax.parse(b->pt, b->eol);
+        }
     }
 }
 

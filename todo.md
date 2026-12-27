@@ -5,4 +5,4 @@
 
 # bugs
 
-- lsp shits the bed with multicursor inserts and needs a reload to reset the diagnostics
+- markdown rendering (- [-]) is broken beyond belief () and make the fucking box render as 3 cells

@@ -112,9 +112,15 @@ std::string apply_filter(std::string v, std::string_view f) {
 
 std::string var_value(const std::string& var, Ctx& c) {
     if(var == "version") return c.version;
-    if(var.starts_with("source.asset.") && c.asset) {
+    // the chosen entry of source.asset (github), source.download or
+    // source.build (generic): all three are "the entry for this platform"
+    std::string_view pre;
+    for(const std::string_view k :
+        {"source.asset.", "source.download.", "source.build."})
+        if(var.starts_with(k)) pre = k;
+    if(!pre.empty() && c.asset) {
         const Json* cur = c.asset;
-        std::string rest = var.substr(13);
+        std::string rest = var.substr(pre.size());
         while(cur && !rest.empty()) {
             const size_t dot = rest.find('.');
             cur = &(*cur)[rest.substr(0, dot)];
@@ -341,6 +347,49 @@ bool plan_bins(const Json& bin, Ctx& c, InstallPlan& r, std::string& err) {
     return true;
 }
 
+void need_tool(InstallPlan& r, std::string_view t) {
+    if(std::ranges::find(r.tools, t) == r.tools.end())
+        r.tools.emplace_back(t);
+}
+
+// Script lines that download <url> into the package dir as <file> and unpack
+// it (into <dest> when given). An archive is unpacked and removed; anything
+// else (a bare binary, a jar, a phar...) is left in place and made executable.
+void append_fetch(InstallPlan& r,
+                  const std::string& file,
+                  const std::string& url,
+                  const std::string& dest) {
+    need_tool(r, "curl");
+    r.script +=
+        "curl -fsSL --retry 2 -o " + q(file) + " " + q(url) + "\n";
+    const std::string into = dest.empty() ? "." : dest;
+    if(!dest.empty()) r.script += "mkdir -p " + q(dest) + "\n";
+    if(ends_with_any(file, {".tar.gz", ".tgz"})) {
+        need_tool(r, "tar");
+        r.script += "tar -xzf " + q(file) + " -C " + q(into) + "\nrm -f " +
+                    q(file) + "\n";
+    } else if(file.ends_with(".tar.xz")) {
+        need_tool(r, "tar");
+        r.script += "tar -xJf " + q(file) + " -C " + q(into) + "\nrm -f " +
+                    q(file) + "\n";
+    } else if(file.ends_with(".tar.bz2")) {
+        need_tool(r, "tar");
+        r.script += "tar -xjf " + q(file) + " -C " + q(into) + "\nrm -f " +
+                    q(file) + "\n";
+    } else if(ends_with_any(file, {".zip", ".vsix"})) {
+        need_tool(r, "unzip");
+        r.script += "unzip -q -o " + q(file) + " -d " + q(into) + "\nrm -f " +
+                    q(file) + "\n";
+    } else if(file.ends_with(".gz")) {
+        need_tool(r, "gzip");
+        const std::string out = file.substr(0, file.size() - 3);
+        r.script += "gzip -dc " + q(file) + " > " + q(out) + "\nrm -f " +
+                    q(file) + "\nchmod +x " + q(out) + "\n";
+    } else {
+        r.script += "chmod +x " + q(file) + " || true\n";
+    }
+}
+
 // pkg:github/<owner>/<repo>@<tag|branch|sha> + source.build.run: fetch that ref
 // and run the recipe's build commands inside the checkout
 InstallPlan plan_github_build(const Json& pkg, const Purl& p) {
@@ -387,39 +436,82 @@ plan_github_asset(const Json& pkg, const Purl& p, const Platform& pf) {
         return fail("odd asset file name");
 
     InstallPlan r;
-    r.tools = {"curl"};
-    const std::string url = "https://github.com/" + p.name +
-                            "/releases/download/" + p.version + "/" + file;
-    r.script =
-        "set -eu\ncurl -fsSL --retry 2 -o " + q(file) + " " + q(url) + "\n";
-    const std::string into = dest.empty() ? "." : dest;
-    if(!dest.empty()) r.script += "mkdir -p " + q(dest) + "\n";
-    if(ends_with_any(file, {".tar.gz", ".tgz"})) {
-        r.tools.push_back("tar");
-        r.script += "tar -xzf " + q(file) + " -C " + q(into) + "\nrm -f " +
-                    q(file) + "\n";
-    } else if(file.ends_with(".tar.xz")) {
-        r.tools.push_back("tar");
-        r.script += "tar -xJf " + q(file) + " -C " + q(into) + "\nrm -f " +
-                    q(file) + "\n";
-    } else if(file.ends_with(".tar.bz2")) {
-        r.tools.push_back("tar");
-        r.script += "tar -xjf " + q(file) + " -C " + q(into) + "\nrm -f " +
-                    q(file) + "\n";
-    } else if(ends_with_any(file, {".zip", ".vsix"})) {
-        r.tools.push_back("unzip");
-        r.script += "unzip -q -o " + q(file) + " -d " + q(into) + "\nrm -f " +
-                    q(file) + "\n";
-    } else if(file.ends_with(".gz")) {
-        r.tools.push_back("gzip");
-        const std::string out = file.substr(0, file.size() - 3);
-        r.script += "gzip -dc " + q(file) + " > " + q(out) + "\nrm -f " +
-                    q(file) + "\nchmod +x " + q(out) + "\n";
-    } else {
-        r.script += "chmod +x " + q(file) +
-                    " || true\n";  // a bare binary, jar, phar...
-    }
+    r.script = "set -eu\n";
+    append_fetch(r,
+                 file,
+                 "https://github.com/" + p.name + "/releases/download/" +
+                     p.version + "/" + file,
+                 dest);
 
+    std::string err;
+    if(!plan_bins(pkg["bin"], c, r, err)) return fail(err);
+    return r;
+}
+
+// pkg:generic/...@<version> + source.download: a list of entries, each with an
+// optional "target" (string or list; none = every platform) and "files", a map
+// of <local name>[:<unpack dir>] -> url. The entry's other keys ("bin",
+// "config"...) are reachable from the recipe as {{source.download.<key>}}.
+InstallPlan
+plan_generic_download(const Json& pkg, const Purl& p, const Platform& pf) {
+    const Json* entry = pick_asset(pkg["source"]["download"], lsp_targets(pf));
+    if(!entry)
+        return fail("no download for " + pf.os + "/" + pf.arch +
+                    (pf.musl ? " (musl)" : ""));
+    const Json& files = (*entry)["files"];
+    if(!files.is_object() || !files.size())
+        return fail("the recipe lists no files to download");
+    Ctx c;
+    c.version = p.version;
+    c.asset = entry;
+    InstallPlan r;
+    r.script = "set -eu\n";
+    for(const auto& [key, url] : files.members()) {
+        const std::string spec(key);
+        const std::string file = spec.substr(0, spec.find(':'));
+        std::string dest;
+        if(const size_t col = spec.find(':'); col != std::string::npos)
+            dest = spec.substr(col + 1);
+        if(file.empty() || file.find('/') != std::string::npos)
+            return fail("odd download file name '" + spec + "'");
+        const std::string u = render(std::string(url.as_str()), c);
+        if(!c.error.empty()) return fail(c.error);
+        append_fetch(r, file, u, dest);
+    }
+    std::string err;
+    if(!plan_bins(pkg["bin"], c, r, err)) return fail(err);
+    return r;
+}
+
+// pkg:generic/... + source.build: a list of entries like source.download's,
+// each with "run", an "env" map and "bin" (reached as {{source.build.bin.x}}).
+InstallPlan
+plan_generic_build(const Json& pkg, const Purl& p, const Platform& pf) {
+    const Json* entry = pick_asset(pkg["source"]["build"], lsp_targets(pf));
+    if(!entry)
+        return fail("no build for " + pf.os + "/" + pf.arch +
+                    (pf.musl ? " (musl)" : ""));
+    if(!(*entry)["run"].is_string() || (*entry)["run"].as_str().empty())
+        return fail("source.build has no 'run'");
+    Ctx c;
+    c.version = p.version;
+    c.asset = entry;
+    InstallPlan r;
+    r.script = "set -eu\n";
+    const Json& env = (*entry)["env"];
+    if(env.is_object())
+        for(const auto& [k, v] : env.members()) {
+            const std::string val = render(std::string(v.as_str()), c);
+            if(!c.error.empty()) return fail(c.error);
+            r.script += "export " + std::string(k) + "=" + q(val) + "\n";
+        }
+    const std::string run = std::string((*entry)["run"].as_str());
+    r.script += run + "\n";
+    const Json& req = (*entry)["requires"];
+    if(req.is_array())
+        for(const Json& t : req.items()) need_tool(r, t.as_str());
+    else  // no list: the program the command starts with
+        need_tool(r, run.substr(0, run.find_first_of(" \t\n")));
     std::string err;
     if(!plan_bins(pkg["bin"], c, r, err)) return fail(err);
     return r;
@@ -475,6 +567,14 @@ InstallPlan lsp_plan(const Json& pkg, const Platform& pf) {
         if(pkg["source"]["asset"].is_null())
             return fail("needs a build step (not supported yet)");
         return plan_github_asset(pkg, p, pf);
+    }
+    if(type == "generic") {
+        const Json& src = pkg["source"];
+        if(src["download"].is_array() || src["download"].is_object())
+            return plan_generic_download(pkg, p, pf);
+        if(src["build"].is_array() || src["build"].is_object())
+            return plan_generic_build(pkg, p, pf);
+        return fail("generic package with no download or build");
     }
     return fail(type + " packages are not supported yet");
 }

@@ -15,6 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "filetype.hpp"
 #include "preview.hpp"
 
 #include <fcntl.h>
@@ -94,7 +95,7 @@ void FilePreview::load(const std::string& path) {
     const std::string_view all = pt_.original();
     syn_.set_sync(true);  // paint() only runs on picker moves: no poll()
     if(!truncated && all.size() <= kMaxSyntax && syn_.attach(path, all.substr(
-                                            0, std::min<size_t>(all.size(), 1024))))
+                                            0, std::min<size_t>(all.size(), ft::kHeadBytes))))
         syn_.parse(pt_, eol_);
 }
 

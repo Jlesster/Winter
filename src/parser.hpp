@@ -26,6 +26,8 @@ struct TSLanguage;
 
 struct ParserInfo {
     std::string_view name, url, subdir, exts, rev = {};
+    // names, "*" patterns and "dir/name" path tails this language owns
+    std::string_view files = {};
 };
 
 struct Meta {
@@ -34,6 +36,8 @@ struct Meta {
 };
 
 bool parser_known(std::string_view lang);
+// A document injects `lang` and it isn't installed (defined in file.cpp).
+void parser_request(std::string_view lang);
 bool parser_builtin(std::string_view lang);  // compiled in
 bool parser_usable(std::string_view lang);   // builtin or installed
 std::string parser_data_dir();               // ~/.local/share/winter

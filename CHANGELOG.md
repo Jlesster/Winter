@@ -4,6 +4,41 @@ All notable changes to winter are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/) (pre-1.0: minor bumps may break things).
 
+## [0.2.2] - 2026-12-27
+
+### Added
+
+- **Config format detection** by content (TOML, YAML, INI, JSON, hyprlang,
+  nginx, git config) for `.conf`, `.local` and extensionless files.
+- **LSP installs for `pkg:generic` packages**, using `source.download` or
+  `source.build`.
+- Missing parsers for injected languages are requested automatically.
+- `; extends` in a user query file appends to the installed query instead of
+  replacing it.
+- The `tmuxf` grammar, and local fixes to the `tmux` grammar and injections.
+  Reinstall with `:TSInstall tmux`; this now needs the `tree-sitter` CLI and
+  `node`.
+- Kotlin string escape highlighting, and `->` as an operator in C and C++.
+
+### Changed
+
+- File name and path rules now live with each parser entry, with more names
+  recognised.
+- Generic extensions such as `.conf` no longer pick a language on their own.
+- String escapes are red instead of pink.
+- `Ctrl+Backspace` in the integrated terminal deletes the previous word.
+
+### Fixed
+
+- Queries with patterns the installed grammar rejects now load, skipping only
+  those patterns.
+- `:TSInstall` finds queries in per-language folders, installs injection
+  queries, and reports an error if no highlights query is found.
+- LSP attach detects the file type the same way highlighting does.
+- Semantic `string` tokens no longer override tree-sitter highlighting.
+- Shifting a block leaves indentation untouched when its width doesn't change.
+- A `monitor=` line alone no longer marks a file as hyprlang.
+
 ## [0.2.1] - 2026-12-16
 
 Indentation for Kotlin, HTML and XML is rewritten to follow the document
@@ -418,9 +453,9 @@ backed by a much larger Lua API and a more complete LSP client.
 - `:notifications` shows the status message history.
 
 #### Language support
-- **Layered file-type detection:** exact name, name prefix, longest extension,
-  installed-grammar metadata, then synced GitHub linguist data. `:ft [lang]`
-  shows or overrides the buffer's language.
+- **Layered file-type detection**: file names and patterns, extensions,
+  installed-grammar metadata, synced GitHub linguist data, and content checks
+  for generic config files. Use `:ft` to inspect or override.
 - `:TSUpdate[!] [lang]` refreshes the grammar list and rebuilds outdated grammars.
 - **`winter.ts`:** tree-sitter syntax trees and queries from Lua.
 
@@ -485,6 +520,11 @@ backed by a much larger Lua API and a more complete LSP client.
 - The Nix package builds with `doCheck = false` because `pty_test` needs
   `forkpty`.
 
+[0.2.2]: https://github.com/Jlesster/Winter/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/Jlesster/Winter/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/Jlesster/Winter/compare/v0.1.4...v0.2.0
+[0.1.4]: https://github.com/Jlesster/Winter/compare/v0.1.3...v0.1.4
+[0.1.3]: https://github.com/Jlesster/Winter/compare/v0.1.2...v0.1.3
 [0.1.3]: https://github.com/Jlesster/Winter/compare/v0.1.2...HEAD
 [0.1.2]: https://github.com/Jlesster/Winter/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/Jlesster/Winter/compare/v0.1.0...v0.1.1

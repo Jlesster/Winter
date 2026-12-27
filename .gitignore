@@ -1,5 +1,5 @@
 .cache/
-builddir/
+builddir*/
 subprojects/tree-*/
 subprojects/trux/
 subprojects/.wraplock

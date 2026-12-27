@@ -124,7 +124,10 @@ void load_table() {
     for(ParserInfo r : reg) {
         if(std::ranges::find(kBuiltin, r.name) != std::end(kBuiltin)) continue;
         for(const ParserInfo& s : kParsers)
-            if(s.name == r.name) r.exts = s.exts;
+            if(s.name == r.name) {
+                r.exts = s.exts;
+                r.files = s.files;
+            }
         out.push_back(r);
     }
     if(out.empty()) return;  // unreadable cache: keep the seed
@@ -170,7 +173,13 @@ void load_meta() {
             for(const Json& t : g["file-types"].items()) {
                 std::string s = lower(std::string(t.as_str()));
                 if(s.starts_with('.')) s.erase(0, 1);
-                if(!s.empty()) m.types.push_back(std::move(s));
+                // hyprlang, among others, claims "conf": that would take
+                // every .conf file on the system
+                bool generic = false;
+                for(std::string_view t2 : {"conf", "config", "cfg", "rc",
+                                           "local", "inc", "bak", "txt"})
+                    generic = generic || s == t2;
+                if(!s.empty() && !generic) m.types.push_back(std::move(s));
             }
             if(!m.types.empty()) g_meta.push_back(std::move(m));
         }
@@ -183,6 +192,10 @@ std::string query_for(std::string_view lang, std::string_view kind, int depth) {
         "/queries/" + std::string(lang) + "/" + std::string(kind) + ".scm";
     std::string txt = read_file(script_config_dir() + rel);
     if(txt.empty()) txt = read_file(data_dir() + rel);
+    else if(txt.starts_with("; extends")) {
+        const std::string own = txt.substr(std::min(txt.find('\n'), txt.size()));
+        txt = read_file(data_dir() + rel) + "\n" + own;
+    }
     std::string pre;
     std::istringstream in(txt);
     for(std::string line;
@@ -242,6 +255,7 @@ else
 fi
 root="$tmp/repo"
 cd "$root/$SUB"
+eval "$FIXUP"
 if [ ! -f src/parser.c ]; then
     # Many grammars (tmux, latex, swift, ...) only commit grammar.js.
     if [ -f src/grammar.json ]; then gen=src/grammar.json
@@ -286,9 +300,14 @@ mkdir -p "$DATA/parsers" "$DATA/queries/$NAME"
 echo "installing $NAME"
 mv -f "$DATA/parsers/$NAME.so.new" "$DATA/parsers/$NAME.so"
 printf '%s\n' "$REV" > "$DATA/parsers/$NAME.rev"
-q="$root/$SUB/queries"; [ -d "$q" ] || q="$root/queries"
-if [ -f "$q/highlights.scm" ]; then cp -f "$q/highlights.scm" "$DATA/queries/$NAME/"; fi
-echo "done $NAME"
+for q in "$root/$SUB/queries/$NAME" "$root/queries/$NAME" "$root/$SUB/queries" "$root/queries"; do
+    [ -f "$q/highlights.scm" ] || continue
+    for k in highlights injections; do
+        rm -f "$DATA/queries/$NAME/$k.scm"
+        [ ! -f "$q/$k.scm" ] || cp -f "$q/$k.scm" "$DATA/queries/$NAME/"
+    done
+    break
+done
 
 NVTS=https://raw.githubusercontent.com/nvim-treesitter/nvim-treesitter/main/runtime/queries
 fetch_q() {
@@ -301,13 +320,26 @@ fetch_q() {
     done
 }
 for k in indents highlights injections; do fetch_q "$NAME" "$k"; done
+[ -f "$DATA/queries/$NAME/highlights.scm" ] || {
+    echo "$NAME: parser installed, but no highlights query was found"; exit 1; }
+if [ -n "$INJECTIONS" ]; then
+    printf '%s' "$INJECTIONS" > "$DATA/queries/$NAME/injections.scm"
+fi
+echo "done $NAME"
 )SH";
+
+#include "parser_fixups.inc"
 
 std::string script(const ParserInfo& p) {
     std::string s = "NAME=" + sh_quote(p.name) + "\nURL=" + sh_quote(p.url) +
                     "\nSUB=" + sh_quote(p.subdir) + "\nREV=" + sh_quote(p.rev) +
                     "\nABI=" + std::to_string(TREE_SITTER_LANGUAGE_VERSION) +
                     "\nDATA=" + sh_quote(data_dir()) + "\n";
+    Fixup fix{};
+    for(const Fixup& f : kFixups)
+        if(f.name == p.name) fix = f;
+    s += "FIXUP=" + sh_quote(fix.build) +
+         "\nINJECTIONS=" + sh_quote(fix.injections) + "\n";
     s += kBody;
     return s;
 }

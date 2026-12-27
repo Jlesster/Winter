@@ -371,6 +371,10 @@ void apply_tokens(Doc& d, const Legend& lg, const std::vector<int64_t>& v) {
         if(e <= s) continue;
         st.toks.push_back(
             {s, e, ty, static_cast<uint32_t>(v[k + 4] & 0xFFFFFFFF)});
+        if(lg.names[ty] == "string") {
+            ++st.unmapped;
+            continue;
+        }
         const auto base =
             token_style_mods(lg, ty, static_cast<uint64_t>(v[k + 4]));
         if(!base) {
@@ -914,7 +918,9 @@ Server* ensure_server(const std::string& name,
 
 void lsp_sync_attach(Buffer& b) {
     if(b.nofile || b.filename.empty() || find(b) || is_waiting(b)) return;
-    const std::string_view lang = Syntax::detect(b.filename);
+    // same input as highlighting, so server and parser agree on the file
+    const std::string head = buffer_head(b);
+    const std::string_view lang = Syntax::detect(b.filename, head);
     if(lang.empty()) return;
     static bool swept = false;
     if(!std::exchange(swept, true)) lsp_auto_enable();

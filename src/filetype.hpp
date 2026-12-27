@@ -34,6 +34,8 @@
 //      shell/tmux-only constructs
 //   7. linguist's heuristics.yml for an extension several languages share
 //      (.h -> C / C++ / Objective-C by what the file contains)
+//   For a generic or missing extension (.conf), the file's shape (TOML, YAML,
+//   INI, JSON, hyprlang, nginx) beats whatever a grammar claims.
 //   8. last resort for an unclaimed file: parse its start with the installed
 //      config-style grammars (nginx, toml, ini, yaml, ...) and take one that
 //      accepts it cleanly

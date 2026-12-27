@@ -57,104 +57,21 @@ std::string_view intern(std::string s) {
 }
 
 // ---- curated rules (always win over synced data) ---------------------------
-constexpr Pair kNames[] = {
-    {"makefile",          "make"         },
-    {"gnumakefile",       "make"         },
-    {"cmakelists.txt",    "cmake"        },
-    {"meson.build",       "meson"        },
-    {"meson.options",     "meson"        },
-    {"pkgbuild",          "bash"         },
-    {".bashrc",           "bash"         },
-    {".bash_profile",     "bash"         },
-    {".bash_login",       "bash"         },
-    {".bash_logout",      "bash"         },
-    {".bash_aliases",     "bash"         },
-    {".profile",          "bash"         },
-    {".zshrc",            "zsh"          },
-    {".zshenv",           "zsh"          },
-    {".zprofile",         "zsh"          },
-    {".zlogin",           "zsh"          },
-    {".zlogout",          "zsh"          },
-    {".zsh_aliases",      "zsh"          },
-    {".zsh_functions",    "zsh"          },
-    // no leading dot: stow/home-manager sources, /etc/zshrc, /etc/bashrc
-    {"zshrc",             "zsh"          },
-    {"zshenv",            "zsh"          },
-    {"zprofile",          "zsh"          },
-    {"zlogin",            "zsh"          },
-    {"zlogout",           "zsh"          },
-    {"bashrc",            "bash"         },
-    {"bash.bashrc",       "bash"         },
-    {"bash_profile",      "bash"         },
-    {"bash_aliases",      "bash"         },
-    {"profile",           "bash"         },
-    {".xinitrc",          "bash"         },
-    {".xprofile",         "bash"         },
-    {".xsession",         "bash"         },
-    {".envrc",            "bash"         },
-    {"config.fish",       "fish"         },
-    {"tmux.conf",         "tmux"         },
-    {".tmux.conf",        "tmux"         },
-    {"dockerfile",        "dockerfile"   },
-    {"containerfile",     "dockerfile"   },
-    {"justfile",          "just"         },
-    {".gitconfig",        "git_config"   },
-    {".gitignore",        "gitignore"    },
-    {".gitattributes",    "gitattributes"},
-    {".editorconfig",     "editorconfig" },
-    {"hyprland.conf",     "hyprlang"     },
-    {"hyprpaper.conf",    "hyprlang"     },
-    {"hypridle.conf",     "hyprlang"     },
-    {"hyprlock.conf",     "hyprlang"     },
-    {"hyprsunset.conf",   "hyprlang"     },
-    {"kitty.conf",        "kitty"        },
-    {"ssh_config",        "ssh_config"   },
-    {"sshd_config",       "ssh_config"   },
-    {".gitmodules",       "git_config"   },
-    {"commit_editmsg",    "gitcommit"    },
-    {"git-rebase-todo",   "git_rebase"   },
-    {"go.mod",            "gomod"        },
-    {"go.sum",            "gosum"        },
-    {"go.work",           "gowork"       },
-    {"requirements.txt",  "requirements" },
-    {"meson_options.txt", "meson"        },
-};
 
-constexpr Pair kPrefixes[] = {
-    {"dockerfile.",    "dockerfile"},
-    {"containerfile.", "dockerfile"},
-    {"makefile.",      "make"      },
-    {"tmux.conf.",     "tmux"      },
-    {".tmux.conf.",    "tmux"      },
-    {".zshrc.",        "zsh"       },
-    {".bashrc.",       "bash"      },
-};
 
-constexpr Pair kExts[] = {
-    {".lua",     "lua"       },
-    {".c",       "c"         },
-    {".h",       "c"         },
-    {".cpp",     "cpp"       },
-    {".cc",      "cpp"       },
-    {".cxx",     "cpp"       },
-    {".hpp",     "cpp"       },
-    {".hh",      "cpp"       },
-    {".java",    "java"      },
-    {".rs",      "rust"      },
-    {".json",    "json"      },
-    {".jsonc",   "json"      },
-    {".jsonl",   "jsonl"     },
-    {".ndjson",  "jsonl"     },
-    {".sh",      "bash"      },
-    {".bash",    "bash"      },
-    {".zsh",     "zsh"       },
-    {".fish",    "fish"      },
-    {".tmux",    "tmux"      },
-    {".d.ts",    "typescript"},
-    {".wrap",    "ini"       },
-    {".service", "ini"       },
-    {".socket",  "ini"       },
-    {".timer",   "ini"       },
+
+// Languages with no row in parsers.inc (compiled in, or no grammar of their
+// own). Same fields as a row: language, extensions, file patterns.
+struct Owns {
+    std::string_view lang, exts, files;
+};
+constexpr Owns kUnlisted[] = {
+    {"lua", ".lua", ""},
+    {"c", ".c .h", ""},
+    {"cpp", ".cpp .cc .cxx .hpp .hh", ""},
+    {"java", ".java", ""},
+    {"rust", ".rs", ""},
+    {"jsonl", ".jsonl .ndjson", ""},
 };
 
 // Interpreter basename (version suffix stripped) -> language.
@@ -221,6 +138,11 @@ constexpr Pair kFallback[] = {
     {"ksh",   "bash" },
     {"json5", "json" },
     {"jsonl", "jsonl"},
+    // config grammars are close enough to stand in for one another
+    {"toml",       "ini"       },
+    {"ini",        "properties"},
+    {"git_config", "ini"       },
+    {"desktop",    "ini"       },
 };
 
 constexpr Pair kSubExts[] = {
@@ -385,7 +307,9 @@ run_group(const std::vector<HRule>& g,
 // ---- tables -----------------------------------------------------------------
 using Map = std::unordered_map<std::string, std::string>;
 struct Tables {
-    Map names, exts, interps;     // curated + grammar table
+    Map names, exts, interps;     // declared by the grammars
+    // file patterns with a '*' (whole name) or a '/' (end of the path)
+    std::vector<std::pair<std::string, std::string>> globs, tails;
     Map gnames, gexts, ginterps;  // synced from linguist
     std::unordered_map<std::string, std::vector<std::string>>
         hext;  // ext -> groups
@@ -426,17 +350,52 @@ void add_hrule(std::string_view gid, std::string_view v) {
     g_t.hgroups[std::string(gid)].push_back(std::move(r));
 }
 
+// Extensions that say "a config of the directory's kind", not a language.
+bool generic_ext(std::string_view e) {
+    for(std::string_view g : {"",
+                              ".conf",
+                              ".local",
+                              ".inc",
+                              ".bak",
+                              ".orig",
+                              ".old",
+                              ".dist",
+                              ".example",
+                              ".sample",
+                              ".tmpl"})
+        if(e == g) return true;
+    return false;
+}
+
+bool glob1(std::string_view pat, std::string_view s) {
+    if(pat == "*") return true;
+    if(pat.starts_with('*')) return s.ends_with(pat.substr(1));
+    if(pat.ends_with('*')) return s.starts_with(pat.substr(0, pat.size() - 1));
+    return pat == s;
+}
+
 void load() {
     g_t = {};
     g_t_ok = true;
     g_langs.clear();
-    for(const auto& [k, v] : kNames) put(g_t.names, k, v);
-    for(const auto& [k, v] : kExts) put(g_t.exts, k, v);
     for(const auto& [k, v] : kInterps) put(g_t.interps, k, v);
+    const auto own = [](std::string_view lang,
+                        std::string_view exts,
+                        std::string_view files) {
+        std::istringstream e{std::string(exts)}, f{std::string(files)};
+        for(std::string x; e >> x;)
+            if(!generic_ext(x)) put(g_t.exts, x, lang);
+        for(std::string x; f >> x;)
+            if(x.find('/') != std::string::npos)
+                g_t.tails.emplace_back(lower(x), std::string(lang));
+            else if(x.find('*') != std::string::npos)
+                g_t.globs.emplace_back(lower(x), std::string(lang));
+            else put(g_t.names, x, lang);
+    };
+    for(const Owns& o : kUnlisted) own(o.lang, o.exts, o.files);
     for(const ParserInfo& p : parser_table()) {
         g_langs.push_back(lower(p.name));
-        std::istringstream in{std::string(p.exts)};
-        for(std::string e; in >> e;) put(g_t.exts, e, p.name);
+        own(p.name, p.exts, p.files);
     }
     std::ranges::sort(g_langs);
     std::ifstream in(tsv_path());
@@ -523,20 +482,11 @@ constexpr DirRule kDirs[] = {
     {"kitty",           "kitty"   },
 };
 
-// Extensions that say "a config of the directory's kind", not a language.
-bool generic_ext(std::string_view e) {
-    for(std::string_view g : {"",
-                              ".conf",
-                              ".local",
-                              ".inc",
-                              ".bak",
-                              ".orig",
-                              ".old",
-                              ".dist",
-                              ".example",
-                              ".sample",
-                              ".tmpl"})
-        if(e == g) return true;
+// Grammars whose name as a file stem (kitty.conf, nginx.conf) really does name
+// the format. make.conf or python.conf do not.
+bool stem_names_format(std::string_view n) {
+    for(std::string_view g : {"nginx", "kitty", "tmux", "hyprlang", "caddy"})
+        if(n == g) return true;
     return false;
 }
 
@@ -570,25 +520,6 @@ std::string_view fallback_for(std::string_view l) {
 struct TailRule {
     std::string_view tail, lang;
 };
-constexpr TailRule kTails[] = {
-    {".ssh/config",          "ssh_config"   },
-    {".ssh/config.d/*",      "ssh_config"   },
-    {"ssh/ssh_config.d/*",   "ssh_config"   },
-    {"ssh/sshd_config.d/*",  "ssh_config"   },
-    {".git/config",          "git_config"   },
-    {"git/config",           "git_config"   }, // ~/.config/git/config
-    {".git/info/exclude",    "gitignore"    },
-    {"git/ignore",           "gitignore"    },
-    {"git/attributes",       "gitattributes"},
-    {".git/info/attributes", "gitattributes"},
-};
-
-bool glob1(std::string_view pat, std::string_view s) {
-    if(pat == "*") return true;
-    if(pat.starts_with('*')) return s.ends_with(pat.substr(1));
-    if(pat.ends_with('*')) return s.starts_with(pat.substr(0, pat.size() - 1));
-    return pat == s;
-}
 
 std::string_view by_tail(std::string_view path, std::string* hit = nullptr) {
     std::error_code ec;
@@ -600,12 +531,13 @@ std::string_view by_tail(std::string_view path, std::string* hit = nullptr) {
     for(const auto& c : p)
         if(const std::string s = lower(c.string()); !s.empty() && s != "/")
             comp.push_back(s);
-    for(const TailRule& r : kTails) {
+    for(const auto& [tail, lang] : g_t.tails) {
         std::vector<std::string_view> pat;
-        for(size_t i = 0; i <= r.tail.size();) {
-            size_t e = r.tail.find('/', i);
-            if(e == std::string_view::npos) e = r.tail.size();
-            pat.push_back(r.tail.substr(i, e - i));
+        const std::string_view t = tail;
+        for(size_t i = 0; i <= t.size();) {
+            size_t e = t.find('/', i);
+            if(e == std::string_view::npos) e = t.size();
+            pat.push_back(t.substr(i, e - i));
             i = e + 1;
         }
         if(pat.size() > comp.size()) continue;
@@ -614,8 +546,8 @@ std::string_view by_tail(std::string_view path, std::string* hit = nullptr) {
         for(size_t i = 0; ok && i < pat.size(); ++i)
             ok = glob1(pat[i], comp[off + i]);
         if(ok) {
-            if(hit) *hit = std::string(r.tail);
-            return r.lang;
+            if(hit) *hit = tail;
+            return intern(lang);
         }
     }
     return {};
@@ -635,7 +567,9 @@ std::string infer_lang(std::string w) {
 
 // Absolute so a bare "aliases" opened from ~/.config/zsh still sees the
 // directory; nothing here touches the disk except the cwd lookup.
-std::string_view by_dir(std::string_view path, std::string* hit = nullptr) {
+std::string_view by_dir(std::string_view path,
+                        std::string* hit = nullptr,
+                        bool* inferred = nullptr) {
     std::error_code ec;
     const std::filesystem::path p =
         std::filesystem::absolute(std::filesystem::path(path), ec);
@@ -665,6 +599,7 @@ std::string_view by_dir(std::string_view path, std::string* hit = nullptr) {
                 std::array<std::string_view, 3>{".config", "etc", "xdg"},
                 lower(d.parent_path().filename().string())) > 0))
             if(const std::string l = infer_lang(c); !l.empty()) {
+                if(inferred) *inferred = true;
                 if(hit) *hit = "'" + c + "' (inferred from the grammar names)";
                 return intern(l);
             }
@@ -739,7 +674,8 @@ std::string by_base(const std::string& lb, bool loose, std::string* why) {
             // kitty.conf, nginx.conf: the stem is a grammar's name. Not a
             // prefix of one: "todo" is not todotxt.
             const std::string stem = lb.substr(0, lb.find('.', 1));
-            if(stem.size() >= 4 && std::ranges::binary_search(g_langs, stem))
+            if(stem_names_format(stem) &&
+               std::ranges::binary_search(g_langs, stem))
                 return got(stem, "file name is a grammar name");
         }
         if(generic && !too_generic(lb))
@@ -747,16 +683,20 @@ std::string by_base(const std::string& lb, bool loose, std::string* why) {
                 return got(std::string(l), "grammar file-types");
         for(size_t d = lb.find('.', 1); d != std::string::npos;
             d = lb.find('.', d + 1))
-            if(const auto* l = find(g_t.gexts, lb.substr(d)))
+        {
+            // ".conf" and friends never name a language, whoever claims them
+            const std::string e = lb.substr(d);
+            if(generic_ext(e)) continue;
+            if(const auto* l = find(g_t.gexts, e))
                 return got(*l, "linguist extension");
+        }
         return {};
     }
     if(const auto* l = find(g_t.names, lb)) return got(*l, "file name");
     if(const auto* l = find(g_t.gnames, lb))
         return got(*l, "linguist file name");
-    for(const auto& [pre, lang] : kPrefixes)
-        if(lb.starts_with(pre))
-            return got(std::string(lang), "file name prefix");
+    for(const auto& [pat, lang] : g_t.globs)
+        if(glob1(pat, lb)) return got(lang, "file name pattern");
     // longest extension first: foo.d.ts tries ".d.ts" then ".ts"
     for(size_t d = lb.find('.', 1); d != std::string::npos;
         d = lb.find('.', d + 1))
@@ -790,8 +730,9 @@ PathHit by_path(std::string_view path) {
     if(const auto l = by_tail(path, &tn); !l.empty())
         return {std::string(l), "path '" + tn + "'", false, false};
     std::string dn;
-    if(const auto l = by_dir(path, &dn); !l.empty())
-        return {std::string(l), "directory " + dn, true, false};
+    bool guessed = false;
+    if(const auto l = by_dir(path, &dn, &guessed); !l.empty())
+        return {std::string(l), "directory " + dn, true, guessed};
     for(const std::string& v : vs)
         if(std::string l = by_base(v, true, &why); !l.empty())
             return {std::move(l), why, false, generic_ext(ext_of(v))};
@@ -903,9 +844,7 @@ std::string by_sniff(std::string_view head, std::string_view ext) {
     if((ext.empty() || ext == ".conf") && any({"\nexec-once",
                                                "\nwindowrule",
                                                "\nbindm",
-                                               "\n$mainMod",
-                                               "\nmonitor=",
-                                               "\nmonitor = "}))
+                                               "\n$mainMod"}))
         return "hyprlang";
     if((ext.empty() || ext == ".conf") && any({"\nHost ", "\nMatch "}) &&
        any({"HostName ", "IdentityFile ", "ProxyJump ", "ForwardAgent "}))
@@ -962,6 +901,153 @@ uint32_t first_error(TSNode n) {
         if(ts_node_has_error(k)) return first_error(k);
     }
     return ts_node_start_byte(n);
+}
+
+bool ident_key(std::string_view k) {
+    return !k.empty() && std::ranges::all_of(k, [](unsigned char c) {
+        return std::isalnum(c) || std::strchr("_.-\"' ", c);
+    });
+}
+
+std::string_view strip(std::string_view s) { return strutil::trim(s); }
+
+// Would TOML accept this right-hand side? (string, number, bool, date, or the
+// opening of an array / inline table)
+bool toml_value(std::string_view v) {
+    v = strip(v);
+    if(v.empty()) return false;
+    const char c = v.front();
+    if(c == '"' || c == '\'') {
+        const size_t e = v.find(c, v.starts_with("\"\"\"") ? 3 : 1);
+        if(e == std::string_view::npos) return false;
+        const std::string_view rest = strip(v.substr(e + 1));
+        return rest.empty() || rest[0] == '#' || rest[0] == '"';
+    }
+    if(c == '[' || c == '{') return true;
+    v = strip(v.substr(0, v.find('#')));
+    if(v == "true" || v == "false") return true;
+    const size_t s = v.starts_with('+') || v.starts_with('-') ? 1 : 0;
+    return s < v.size() && std::isdigit(static_cast<unsigned char>(v[s])) &&
+           std::ranges::all_of(v.substr(s), [](unsigned char x) {
+               return std::isxdigit(x) || std::strchr("_.:+-xoTZ", x);
+           });
+}
+
+// Which config format does the start of this file look like? Pure text shape,
+// so it works with no grammar installed and never depends on which grammars
+// happen to be. {} when it isn't clearly one of them.
+std::string by_shape(std::string_view path, std::string_view head) {
+    const std::string_view base = path.substr(
+        path.rfind('/') == std::string_view::npos ? 0 : path.rfind('/') + 1);
+    if(base.empty() || !generic_ext(ext_of(lower(base)))) return {};
+    if(std::ranges::none_of(base,
+                            [](unsigned char c) { return std::islower(c); }))
+        return {};  // README, LICENSE: prose
+
+    size_t content = 0, section = 0, array_table = 0, odd_section = 0,
+           sub_section = 0, eq = 0, eq_toml = 0, colon = 0, item = 0, open = 0,
+           semi = 0, hypr = 0, nginx = 0, bare = 0, semi_comment = 0;
+    char first = 0;
+    int depth = 0;  // inside a multi-line TOML / JSON array
+    for(size_t pos = 0; pos < head.size();) {
+        size_t e = head.find('\n', pos);
+        if(e == std::string_view::npos) {
+            // a head cut off mid-line says nothing
+            if(head.size() >= ft::kHeadBytes) break;
+            e = head.size();
+        }
+        const std::string_view l = strip(head.substr(pos, e - pos));
+        pos = e + 1;
+        if(l.empty() || l[0] == '#' || l.starts_with("//")) continue;
+        if(l[0] == ';') {
+            ++semi_comment;
+            continue;
+        }
+        if(!first) first = l[0];
+        if(depth > 0) {
+            if(l[0] == ']') --depth;
+            continue;
+        }
+        if(l == "---") continue;
+        ++content;
+
+        const std::string_view word = l.substr(0, l.find_first_of(" \t={("));
+        for(std::string_view k :
+            {"exec-once", "windowrule", "windowrulev2", "layerrule", "bindm",
+             "bindel", "bindl", "$mainMod"})
+            if(word == k) ++hypr;
+        if((word == "monitor" || word == "bind" || word == "env") &&
+           l.find('=') != std::string_view::npos &&
+           l.find(',') != std::string_view::npos)
+            ++hypr;
+        if(l.ends_with('{'))
+            for(std::string_view k :
+                {"general", "decoration", "animations", "dwindle", "gestures",
+                 "listener", "background", "input-field"})
+                if(word == k) ++hypr;
+        for(std::string_view k :
+            {"server", "location", "upstream", "worker_processes", "events",
+             "http", "listen", "server_name", "proxy_pass"})
+            if(word == k && (l.ends_with('{') || l.ends_with(';'))) ++nginx;
+
+        if(l.front() == '[' && l.back() == ']') {
+            ++section;
+            if(l.starts_with("[[")) ++array_table;
+            else {
+                const std::string_view n = strip(l.substr(1, l.size() - 2));
+                const size_t sp = n.find(' ');
+                if(sp != std::string_view::npos) {
+                    if(n.ends_with('"')) ++sub_section;
+                    else ++odd_section;  // [Desktop Entry]
+                }
+            }
+        } else if(l.ends_with('{')) {
+            ++open;
+        } else if(l == "}" || l == "};") {
+            --content;
+        } else if(l.ends_with(';')) {
+            ++semi;
+        } else if(l.starts_with("- ")) {
+            ++item;
+        } else if(const size_t k = l.find_first_of("=:");
+                  k != std::string_view::npos && k > 0 &&
+                  ident_key(strip(l.substr(0, k)))) {
+            const std::string_view v = strip(l.substr(k + 1));
+            if(l[k] == '=') {
+                ++eq;
+                if(toml_value(v)) ++eq_toml;
+                if(v == "[" || (v.starts_with('[') && !v.ends_with(']')))
+                    ++depth;
+            } else if(v.empty() || l[k + 1] == ' ' || l[k + 1] == '\t') {
+                ++colon;
+            }
+        } else if(ident_key(l) && l.find(' ') == std::string_view::npos) {
+            ++bare;  // pacman.conf "Color"
+        }
+    }
+    if(!content) return {};
+
+    if(first == '{' ||
+       (first == '[' && !section && eq == 0))
+        return "json";
+    if(hypr >= 1 && !section && colon <= hypr) return "hyprlang";
+    if(nginx >= 1 && open >= 1 && semi >= 1) return "nginx";
+    // blocks and statements belong to some other language: leave to the probe
+    if(open + semi > eq + colon) return {};
+
+    const size_t shaped = section + eq + colon + item;
+    const size_t fit = shaped + (section ? bare : 0);
+    if(shaped < 2 || fit * 10 < content * 7) return {};
+
+    if(array_table) return "toml";
+    if(colon > eq && !section) return "yaml";
+    if(!eq && !section) return {};  // bullets alone are a todo list
+    if(sub_section && eq_toml < eq) return "git_config";
+    // every value valid TOML and nothing only INI allows
+    if(eq && eq_toml == eq && !odd_section && !sub_section && !bare &&
+       !semi_comment)
+        return "toml";
+    return eq || section ? "ini" : "";
 }
 
 // Last resort for an unclaimed file with no or a generic extension: if the
@@ -1067,6 +1153,13 @@ std::string wanted(std::string_view path,
         if(!n.empty() &&
            (r.lang.empty() || r.loose || (shellish(r.lang) && shellish(n))))
             return done(n, "file content");
+    }
+    // .conf, .local, no extension: unless the name or an explicit directory
+    // settled it, what the file looks like beats any grammar's claim
+    if(r.lang.empty() || r.loose) {
+        if(std::string s = by_shape(path, head);
+           !s.empty() && r.why != "file name is a grammar name")
+            return done(std::move(s), "config shape");
     }
     // an extension several languages share: let the content pick
     if(r.lang.empty() || r.why == "extension" ||
